@@ -1,6 +1,7 @@
 import os
 from base64 import urlsafe_b64encode
 from datetime import datetime
+from decimal import Decimal
 from io import BytesIO
 from secrets import token_bytes, token_urlsafe
 from uuid import uuid4
@@ -98,7 +99,7 @@ async def client(monkeypatch):
                 "loan_track": {"situation": "Aguarda Formalização", "current_activity_description": "Aceite do cliente"},
                 "formalization_status": "Pendente",
                 "client": {"name": "Cliente Fictício", "tax_identifier": sample()["client"]["tax_identifier"]},
-                "credit_condition": {"installment_quantity": 96, "installment_amount": 45},
+                "credit_condition": {"installment_quantity": 96, "installment_amount": 45, "net_amount": 975},
             }
         if path == "proposal/formalization-url":
             return {"url": "https://web.c6consig.com.br/ficticio", "status": "ACTIVE"}
@@ -151,6 +152,7 @@ async def test_proposal_full_flow_and_duplicate_protection(client):
     assert tracking.json()["current_activity_description"] == "Aceite do cliente"
     assert tracking.json()["resumo"]["status_formalizacao"] == "Pendente"
     assert tracking.json()["credito"]["installment_amount"] == 45
+    assert tracking.json()["resumo"]["valor_liquido"] == "975.00"
     assert tracking.json()["link"] == "https://web.c6consig.com.br/ficticio"
 
 
@@ -298,7 +300,12 @@ async def test_history_search_and_status_are_scoped_to_the_operator(client):
         matches = (await http.post("propostas/buscar", json={"busca": term})).json()
         assert [record["id"] for record in matches] == [preview["id"]]
         assert matches[0]["cpf_final"] == "4725"
-        assert "cpf" not in matches[0]
+        assert matches[0]["cpf"] == "529.982.247-25"
+
+    async with http.test_sessions() as db:
+        tracking = await db.get(C6ProposalTracking, preview["id"])
+        assert tracking.cpf_encrypted != "52998224725"
+        assert "52998224725" not in tracking.cpf_encrypted
 
     actor.id += 1
     before = len(calls)
@@ -335,6 +342,7 @@ async def test_legacy_proposal_becomes_searchable_after_bank_lookup(client):
     matches = (await http.post("propostas/buscar", json={"busca": "FICTICIO"})).json()
     assert matches[0]["numero"] == number
     assert matches[0]["situacao_banco"] == "Aguarda Formalização"
+    assert matches[0]["cpf"] == "529.982.247-25"
 
 
 @pytest.mark.asyncio
@@ -458,3 +466,84 @@ async def test_c6_married_customer_requires_spouse_and_submits_name(client):
     })
     assert response.json()["status"] == "enviada"
     assert calls[-1][3]["json"]["client"]["spouses_name"] == "Nome Fictício"
+
+
+@pytest.mark.asyncio
+async def test_history_filters_combine_search_pagination_and_bank_statuses(client):
+    http, _, actor, credential = client
+    account = c6.account_key(C6ProposalService(credential))
+    cases = [
+        ("90000111", "recusada", None, "Pessoa A"),
+        ("90000222", "enviada", "Aguarda Formalização", "Pessoa B"),
+        ("90000333", "enviada", "Análise aprovada", "Pessoa C"),
+        ("90000444", "enviada", "Proposta Reprovada", "Pessoa D"),
+        ("90000555", "em_verificacao", None, "Pessoa E"),
+    ]
+    async with http.test_sessions() as db:
+        for number, status, bank, name in cases:
+            record_id = str(uuid4())
+            db.add(C6Proposal(
+                id=record_id, user_id=actor.id, account_key=account, input_key=record_id, status=status,
+                offers=[], proposal_number=number, covenant_group="INSS", operation_type="NOVA",
+                expires_at=datetime.utcnow(),
+            ))
+            db.add(C6ProposalTracking(proposal_id=record_id, bank_situation=bank, **c6.tracking_identity(name, None)))
+        await db.commit()
+
+    async def numbers(**filters):
+        response = await http.post("propostas/buscar", json=filters)
+        assert response.status_code == 200
+        return {record["numero"] for record in response.json()}
+
+    assert await numbers(filtro="recusadas") == {"90000111", "90000444"}
+    assert await numbers(filtro="pendentes") == {"90000222", "90000555"}
+    assert await numbers(filtro="recusadas", busca="Pessoa D", limite=1) == {"90000444"}
+    assert await numbers(situacao_banco="Análise aprovada") == {"90000333"}
+    statuses = (await http.get("propostas/situacoes")).json()
+    assert set(statuses) == {"Aguarda Formalização", "Análise aprovada", "Proposta Reprovada"}
+
+    actor.id += 1
+    assert (await http.get("propostas/situacoes")).json() == []
+    assert await numbers(filtro="recusadas") == set()
+
+
+@pytest.mark.asyncio
+async def test_history_month_summary_and_paid_filter_match_local_calendar(client):
+    http, _, actor, credential = client
+    account = c6.account_key(C6ProposalService(credential))
+    cases = [
+        ("1", "enviada", "Pagamento efetuado", "1500.10", datetime(2026, 12, 1, 3)),
+        ("2", "enviada", "Aguarda pagamento", "550.25", datetime(2026, 12, 9)),
+        ("3", "recusada", None, "349.65", datetime(2026, 12, 10)),
+        ("4", "enviada", "Proposta reprovada", None, datetime(2026, 12, 11)),
+        ("5", "enviada", "Aprovada", "400.00", datetime(2026, 12, 12)),
+        ("6", "enviada", "PAGA", "300.00", datetime(2026, 12, 1, 2, 59)),
+        ("7", "enviada", "PAGO", "100.00", datetime(2027, 1, 1, 2, 59)),
+        ("8", "enviada", "PAGO", "200.00", datetime(2027, 1, 1, 3)),
+        ("9", "simulada", None, "900.00", datetime(2026, 12, 8)),
+    ]
+    async with http.test_sessions() as db:
+        for number, status, bank, amount, when in cases:
+            record_id = str(uuid4())
+            db.add(C6Proposal(
+                id=record_id, user_id=actor.id, account_key=account, input_key=record_id, status=status,
+                offers=[], proposal_number=number, covenant_group="INSS", operation_type="NOVA",
+                expires_at=when, created_at=when,
+            ))
+            db.add(C6ProposalTracking(proposal_id=record_id, bank_situation=bank,
+                                      released_amount=Decimal(amount) if amount else None))
+        await db.commit()
+
+    monthly = (await http.get("propostas/resumo", params={"mes": "2026-12"})).json()
+    assert monthly == {
+        "total": {"quantidade": 6, "com_valor": 5, "valor_total": "2900.00"},
+        "pendentes": {"quantidade": 1, "com_valor": 1, "valor_total": "550.25"},
+        "recusadas": {"quantidade": 2, "com_valor": 1, "valor_total": "349.65"},
+        "pagas": {"quantidade": 2, "com_valor": 2, "valor_total": "1600.10"},
+    }
+    rows = (await http.post("propostas/buscar", json={"mes": "2026-12", "filtro": "pagas"})).json()
+    assert {row["numero"] for row in rows} == {"1", "7"}
+    assert (await http.get("propostas/resumo")).json()["pagas"]["quantidade"] == 4
+    assert (await http.get("propostas/resumo", params={"mes": "2026-14"})).status_code == 422
+    actor.id += 1
+    assert (await http.get("propostas/resumo", params={"mes": "2026-12"})).json()["total"]["quantidade"] == 0

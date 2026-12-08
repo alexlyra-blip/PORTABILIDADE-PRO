@@ -7,6 +7,7 @@ import { api } from "@/utils/api";
 import { inssSpecies } from "@/utils/inssSpecies";
 import { groups, initial, inssTerms, siapeTerms, toProposal, formatContactField, padCustomerCpf, isValidCustomerCpf } from "./fields";
 import C6History from "./History";
+import ProposalNumber from "./ProposalNumber";
 import upags from "./upags.json";
 
 const panel = "rounded-2xl border border-slate-200 bg-white p-5 dark:border-white/10 dark:bg-slate-900";
@@ -15,6 +16,7 @@ const button = "rounded-lg bg-blue-700 px-4 py-2 font-semibold text-white hover:
 const secondary = "rounded-lg border border-slate-300 px-4 py-2 font-semibold dark:border-slate-700 disabled:opacity-50";
 const endpoint = "/c6/propostas";
 const money = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" });
+const rate = new Intl.NumberFormat("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 4 });
 
 const customerCpfField = "client.tax_identifier";
 const cepField = "client.address.zip_code";
@@ -31,12 +33,43 @@ const labels = {
   em_verificacao: "Retorno inconclusivo · confirme no C6 antes de repetir",
 };
 
+function confirmedReceipt(result) {
+  if (result.status !== "enviada" || !result.numero) return null;
+  return { status: result.status, numero: result.numero };
+}
+
 function SubmissionResult({ result }) {
   return (
     <div role="status" className="mt-3 space-y-1">
-      <p className="font-semibold">{labels[result.status]} {result.numero && `· Nº ${result.numero}`}</p>
+      <p className="font-semibold">{labels[result.status]}</p>
+      {result.numero && <ProposalNumber number={result.numero} />}
       {result.aviso && <p className="text-sm">{result.aviso}</p>}
       {result.referencia && <p className="break-all text-xs">Referência {result.referencia}</p>}
+    </div>
+  );
+}
+
+function BatchProgress({ progress }) {
+  const { total, confirmed, uncertain, failed } = progress;
+  const processed = confirmed + uncertain + failed;
+  const percent = Math.round(processed / total * 100);
+  const complete = processed === total;
+
+  return (
+    <div className="rounded-xl border border-blue-200 bg-blue-50 p-4 dark:border-blue-800 dark:bg-blue-950/50">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <p id="c6-batch-progress-title" className="font-semibold">
+          {complete ? "Envio em lote concluído" : "Enviando propostas ao C6…"}
+        </p>
+        <p className="text-sm font-semibold tabular-nums">{processed} de {total} processadas · {percent}%</p>
+      </div>
+      <progress value={processed} max={total} aria-labelledby="c6-batch-progress-title"
+        className="mt-2 block h-2 w-full overflow-hidden rounded-full bg-blue-100 accent-blue-700 dark:bg-blue-900 [&::-moz-progress-bar]:bg-blue-700 [&::-webkit-progress-bar]:bg-transparent [&::-webkit-progress-value]:bg-blue-700 [&::-webkit-progress-value]:transition-all" />
+      <p role={complete ? "status" : undefined} className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-sm">
+        <span><strong>{confirmed}</strong> confirmadas</span>
+        <span><strong>{uncertain}</strong> em conferência</span>
+        <span><strong>{failed}</strong> com erro</span>
+      </p>
     </div>
   );
 }
@@ -54,12 +87,17 @@ function OfferPicker({ row, onSelect, disabled }) {
           <input type="radio" name={row.id} checked={row.selected === index} onChange={() => onSelect(index)} />
           <span>
             <strong>{description} · {credit.covenant_code}</strong>
+            {credit.monthly_customer_rate != null && (
+              <strong className="block text-blue-800 dark:text-blue-300">
+                Taxa CL a.m. {rate.format(credit.monthly_customer_rate)}%
+              </strong>
+            )}
             <span className="block text-sm">
               {credit.installment_quantity} × {money.format(credit.installment_amount)} · Liberação {money.format(credit.client_amount)}
-              {" · "}IOF {money.format(credit.iof_amount)} · CET mensal {credit.monthly_effective_total_cost_rate}%
+              {" · "}IOF {money.format(credit.iof_amount)} · CET mensal {rate.format(credit.monthly_effective_total_cost_rate)}%
             </span>
             <span className="block text-sm">
-              Principal {money.format(credit.principal_amount)} · CET anual {credit.annual_effective_total_cost_rate}%
+              Principal {money.format(credit.principal_amount)} · CET anual {rate.format(credit.annual_effective_total_cost_rate)}%
             </span>
             {credit.expenses?.filter((expense) => expense.exempt !== "Sim" && Number(expense.amount) > 0).map((expense, expenseIndex) => (
               <span className="block text-sm" key={expenseIndex}>{expense.description} · {money.format(expense.amount)}</span>
@@ -92,7 +130,11 @@ export default function C6ProposalsPage() {
   const [cpfVisited, setCpfVisited] = useState(false);
   const cpfInput = useRef(null);
   const [manual, setManual] = useState(null);
+  const [receipt, setReceipt] = useState(null);
+  const receiptHeading = useRef(null);
+  const manualForm = useRef(null);
   const [rows, setRows] = useState([]);
+  const [batchProgress, setBatchProgress] = useState(null);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
@@ -103,6 +145,10 @@ export default function C6ProposalsPage() {
       .then(setAvailability)
       .catch((err) => { setAvailability(false); setError(err.message); });
   }, []);
+
+  useEffect(() => {
+    if (mode === "manual" && receipt) receiptHeading.current?.focus();
+  }, [mode, receipt]);
 
   const cep = values[cepField] || "";
   useEffect(() => {
@@ -220,6 +266,27 @@ export default function C6ProposalsPage() {
     run("Simulando no C6…", async () => setManual(await simulate(toProposal({ ...values, [customerCpfField]: cpf }, visibleGroups))));
   }
 
+  function finishManual(result) {
+    const confirmed = confirmedReceipt(result);
+    if (!confirmed) {
+      setManual((current) => current && { ...current, result });
+      return;
+    }
+    setValues(initial);
+    setRepresentative(false);
+    setAgencySearch("");
+    setCepStatus("");
+    setEmailVisited(false);
+    setCpfVisited(false);
+    setManual(null);
+    setReceipt(confirmed);
+  }
+
+  function startNewProposal() {
+    setReceipt(null);
+    requestAnimationFrame(() => manualForm.current?.querySelector("select")?.focus());
+  }
+
   function updateRow(line, patch) {
     setRows((current) => current.map((row) => row.linha === line ? { ...row, ...patch } : row));
   }
@@ -231,6 +298,34 @@ export default function C6ProposalsPage() {
   }
 
   const pending = rows.filter((row) => row.ofertas && row.selected !== null && row.checked && !row.result);
+
+  function sendBatch() {
+    return run("Enviando propostas…", async () => {
+      setBatchProgress({ total: pending.length, confirmed: 0, uncertain: 0, failed: 0 });
+      for (const row of pending) {
+        setBusy(`Enviando linha ${row.linha} ao C6…`);
+        let outcome;
+        try {
+          const result = await submit(row);
+          const confirmed = confirmedReceipt(result);
+          if (confirmed) {
+            setRows((current) => current.map((item) => item.linha === row.linha
+              ? { linha: item.linha, result: confirmed }
+              : item));
+            outcome = "confirmed";
+          } else {
+            updateRow(row.linha, { result, error: "" });
+            outcome = result.status === "recusada" ? "failed" : "uncertain";
+          }
+        } catch (err) {
+          updateRow(row.linha, { error: err.message, checked: false });
+          outcome = "failed";
+        }
+        setBatchProgress((current) => ({ ...current, [outcome]: current[outcome] + 1 }));
+      }
+    });
+  }
+
   return (
     <div className="mx-auto max-w-[1300px] space-y-5 pb-12">
       <PageHeader title="Digitação" highlight="Propostas" subtitle="C6 Bank · Consignado INSS e SIAPE" />
@@ -249,8 +344,17 @@ export default function C6ProposalsPage() {
               className={mode === key ? button : secondary} onClick={() => selectMode(key)}>{label}</button>
           ))}
         </nav>
-        {mode === "manual" && <>
-          <form onSubmit={simulateManual} className="space-y-4">
+        {mode === "manual" && receipt && (
+          <section className={panel} aria-labelledby="c6-proposal-receipt">
+            <h2 id="c6-proposal-receipt" ref={receiptHeading} tabIndex={-1} className="text-xl font-bold">
+              Proposta enviada
+            </h2>
+            <SubmissionResult result={receipt} />
+            <button type="button" className={button + " mt-4"} onClick={startNewProposal}>Nova proposta</button>
+          </section>
+        )}
+        {mode === "manual" && !receipt && <>
+          <form ref={manualForm} onSubmit={simulateManual} className="space-y-4">
             {visibleGroups.map(([title, fields]) => (
               <fieldset key={title} disabled={!!busy} className={panel}>
                 <legend className="px-2 text-lg font-bold">{title}</legend>
@@ -330,7 +434,7 @@ export default function C6ProposalsPage() {
               <button className={button + " mt-3"} disabled={!!busy || manual.selected === null}
                 onClick={() => run("Enviando proposta…", async () => {
                   const result = await submit(manual);
-                  setManual({ ...manual, result });
+                  finishManual(result);
                 })}>Confirmar e enviar proposta</button>}
           </div>}
         </>}
@@ -345,6 +449,7 @@ export default function C6ProposalsPage() {
                   event.target.value = "";
                   if (!file) return;
                   setRows([]);
+                  setBatchProgress(null);
                   run("Validando planilha…", async () => {
                     const form = new FormData();
                     form.append("file", file);
@@ -394,18 +499,16 @@ export default function C6ProposalsPage() {
                 onClick={() => updateRow(row.linha, { id: null, ofertas: null, selected: null, checked: false, error: "" })}>Preparar nova simulação</button>}
             </article>
           ))}
-          {!!pending.length && <button className={button} disabled={!!busy}
-            onClick={() => run("Enviando propostas…", async () => {
-              for (const row of pending) {
-                setBusy(`Enviando linha ${row.linha} ao C6…`);
-                try {
-                  updateRow(row.linha, { result: await submit(row), error: "" });
-                } catch (err) {
-                  updateRow(row.linha, { error: err.message, checked: false });
-                }
-              }
-              setMessage("Envio concluído. Confira o resultado de cada linha.");
-            })}>Confirmar envio de {pending.length} {pending.length === 1 ? "proposta" : "propostas"}</button>}
+          {(batchProgress || pending.length > 0) && (
+            <div className="sticky bottom-3 z-10 space-y-2 rounded-xl bg-white/95 dark:bg-slate-900/95">
+              {batchProgress && <BatchProgress progress={batchProgress} />}
+              {pending.length > 0 && (
+                <button className={button} disabled={!!busy} onClick={sendBatch}>
+                  Confirmar envio de {pending.length} {pending.length === 1 ? "proposta" : "propostas"}
+                </button>
+              )}
+            </div>
+          )}
         </section>}
         {mode === "historico" && <C6History />}
       </>}
