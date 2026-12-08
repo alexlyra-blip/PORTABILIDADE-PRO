@@ -497,6 +497,12 @@ async def test_history_filters_combine_search_pagination_and_bank_statuses(clien
 
     assert await numbers(filtro="recusadas") == {"90000111", "90000444"}
     assert await numbers(filtro="pendentes") == {"90000222", "90000555"}
+    assert await numbers(filtro="aguardando_formalizacao") == {"90000222"}
+    assert await numbers(filtro="aguardando_formalizacao", busca="Pessoa B", limite=1) == {"90000222"}
+    assert await numbers(filtro="local:recusada") == {"90000111"}
+    assert await numbers(filtro="local:em_verificacao") == {"90000555"}
+    assert await numbers(filtro="local:enviada") == set()
+    assert await numbers(filtro="outras") == {"90000333"}
     assert await numbers(filtro="recusadas", busca="Pessoa D", limite=1) == {"90000444"}
     assert await numbers(situacao_banco="Análise aprovada") == {"90000333"}
     statuses = (await http.get("propostas/situacoes")).json()
@@ -505,6 +511,8 @@ async def test_history_filters_combine_search_pagination_and_bank_statuses(clien
     actor.id += 1
     assert (await http.get("propostas/situacoes")).json() == []
     assert await numbers(filtro="recusadas") == set()
+    assert await numbers(filtro="aguardando_formalizacao") == set()
+    assert await numbers(filtro="local:recusada") == set()
 
 
 @pytest.mark.asyncio
@@ -516,7 +524,7 @@ async def test_history_month_summary_and_paid_filter_match_local_calendar(client
         ("2", "enviada", "Aguarda pagamento", "550.25", datetime(2026, 12, 9)),
         ("3", "recusada", None, "349.65", datetime(2026, 12, 10)),
         ("4", "enviada", "Proposta reprovada", None, datetime(2026, 12, 11)),
-        ("5", "enviada", "Aprovada", "400.00", datetime(2026, 12, 12)),
+        ("5", "enviada", "AGUARDANDO_FORMALIZAÇÃO", "400.00", datetime(2026, 12, 12)),
         ("6", "enviada", "PAGA", "300.00", datetime(2026, 12, 1, 2, 59)),
         ("7", "enviada", "PAGO", "100.00", datetime(2027, 1, 1, 2, 59)),
         ("8", "enviada", "PAGO", "200.00", datetime(2027, 1, 1, 3)),
@@ -537,13 +545,53 @@ async def test_history_month_summary_and_paid_filter_match_local_calendar(client
     monthly = (await http.get("propostas/resumo", params={"mes": "2026-12"})).json()
     assert monthly == {
         "total": {"quantidade": 6, "com_valor": 5, "valor_total": "2900.00"},
-        "pendentes": {"quantidade": 1, "com_valor": 1, "valor_total": "550.25"},
+        "pendentes": {"quantidade": 2, "com_valor": 2, "valor_total": "950.25"},
+        "aguardando_formalizacao": {"quantidade": 1, "com_valor": 1, "valor_total": "400.00"},
         "recusadas": {"quantidade": 2, "com_valor": 1, "valor_total": "349.65"},
         "pagas": {"quantidade": 2, "com_valor": 2, "valor_total": "1600.10"},
     }
     rows = (await http.post("propostas/buscar", json={"mes": "2026-12", "filtro": "pagas"})).json()
     assert {row["numero"] for row in rows} == {"1", "7"}
+    rows = (await http.post("propostas/buscar", json={"mes": "2026-12", "filtro": "aguardando_formalizacao"})).json()
+    assert {row["numero"] for row in rows} == {"5"}
+    rows = (await http.post("propostas/buscar", json={"mes": "2026-12", "filtro": "pendentes"})).json()
+    assert {row["numero"] for row in rows} == {"2", "5"}
     assert (await http.get("propostas/resumo")).json()["pagas"]["quantidade"] == 4
     assert (await http.get("propostas/resumo", params={"mes": "2026-14"})).status_code == 422
     actor.id += 1
     assert (await http.get("propostas/resumo", params={"mes": "2026-12"})).json()["total"]["quantidade"] == 0
+
+
+@pytest.mark.asyncio
+async def test_history_formalization_fallback_does_not_override_bank_status(client):
+    http, _, actor, credential = client
+    account = c6.account_key(C6ProposalService(credential))
+    cases = [
+        ("1", None, "Pendente"),
+        ("2", "Aguarda pagamento", "Pendente"),
+        ("3", "Paga", "Pendente"),
+        ("4", "Proposta reprovada", "Pendente"),
+        ("5", "Em formalização", "Pendente"),
+        ("6", "Formalização concluída", "Concluída"),
+        ("7", "Aguarda Formalização", None),
+        ("8", None, "Concluída"),
+    ]
+    async with http.test_sessions() as db:
+        for number, bank, formalization in cases:
+            record_id = str(uuid4())
+            db.add(C6Proposal(
+                id=record_id, user_id=actor.id, account_key=account, input_key=record_id, status="enviada",
+                offers=[], proposal_number=number, covenant_group="INSS", operation_type="NOVA",
+                expires_at=datetime.utcnow(),
+            ))
+            db.add(C6ProposalTracking(proposal_id=record_id, bank_situation=bank,
+                                      formalization_status=formalization, released_amount=Decimal("100.00")))
+        await db.commit()
+
+    result = await http.post("propostas/buscar", json={"filtro": "aguardando_formalizacao"})
+    assert result.status_code == 200
+    assert {row["numero"] for row in result.json()} == {"1", "5", "7"}
+    summary = (await http.get("propostas/resumo")).json()
+    assert summary["aguardando_formalizacao"] == {"quantidade": 3, "com_valor": 3, "valor_total": "300.00"}
+    assert summary["pendentes"]["quantidade"] == 5
+    assert summary["total"]["quantidade"] == 8
