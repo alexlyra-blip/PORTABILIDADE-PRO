@@ -409,7 +409,22 @@ def history_category():
         *(situation.contains(term) for term in ("aguard", "pendent", "em análise", "em analise", "em processamento",
                                                "em andamento", "em formaliz", "pending")),
     )
-    return case((rejected, "recusadas"), (paid, "pagas"), (pending, "pendentes"), else_="outras")
+    # Keep explicit bank situations authoritative; formalization status is a
+    # fallback only when no bank situation has been returned.
+    formalization = func.lower(func.trim(func.coalesce(C6ProposalTracking.formalization_status, "")))
+    awaiting_formalization = or_(
+        and_(situation.contains("formaliza"), or_(
+            situation.contains("aguard"), situation.contains("pendent"), situation.contains("pending"),
+        )),
+        and_(C6Proposal.status == "enviada", situation == "",
+             formalization.in_(("pendente", "pending", "aguardando", "aguarda"))),
+        and_(situation.contains("formaliza"),
+             formalization.in_(("pendente", "pending")),
+             or_(situation.startswith("em formaliza"), situation.startswith("formaliza"))),
+    )
+    return case((rejected, "recusadas"), (paid, "pagas"),
+                (awaiting_formalization, "aguardando_formalizacao"),
+                (pending, "pendentes"), else_="outras")
 
 
 HistoryMonth = Annotated[str, Field(pattern=r"^(?:20[0-9]{2}|21[0-9]{2})-(?:0[1-9]|1[0-2])$")]
@@ -434,6 +449,14 @@ async def search_history(
     query = history_period(history_query(user_id, account), mes)
     if situacao_banco:
         query = query.where(C6ProposalTracking.bank_situation == situacao_banco)
+    elif filtro == "pendentes":
+        query = query.where(history_category().in_(("pendentes", "aguardando_formalizacao")))
+    elif filtro.startswith("local:"):
+        # Match the status displayed in the history when no bank status exists.
+        query = query.where(
+            C6Proposal.status == filtro.removeprefix("local:"),
+            func.coalesce(C6ProposalTracking.bank_situation, "") == "",
+        )
     elif filtro != "todos":
         query = query.where(history_category() == filtro)
     search = busca.strip()
@@ -453,7 +476,10 @@ async def search_history(
 
 
 class HistorySearch(Input):
-    filtro: Literal["todos", "recusadas", "pendentes", "pagas"] = "todos"
+    filtro: Literal[
+        "todos", "recusadas", "pendentes", "pagas", "aguardando_formalizacao", "outras",
+        "local:enviada", "local:recusada", "local:enviando", "local:em_verificacao",
+    ] = "todos"
     mes: HistoryMonth | None = None
     situacao_banco: Annotated[str, Field(min_length=1, max_length=200)] | None = None
     busca: Annotated[str, Field(max_length=150)] = ""
@@ -483,7 +509,7 @@ async def history_summary(
     )
     rows = await db.execute(query.group_by(category))
     summary = {key: {"quantidade": 0, "com_valor": 0, "valor_total": Decimal("0.00")}
-               for key in ("total", "pendentes", "recusadas", "pagas")}
+               for key in ("total", "pendentes", "recusadas", "pagas", "aguardando_formalizacao")}
     for group, count, with_amount, total_amount in rows:
         amount_sum = total_amount or Decimal("0.00")
         if group in summary:
@@ -491,6 +517,10 @@ async def history_summary(
         summary["total"]["quantidade"] += count
         summary["total"]["com_valor"] += with_amount
         summary["total"]["valor_total"] += amount_sum
+    # Awaiting formalization is a subset of pending proposals, not an extra
+    # contribution to the overall total.
+    for key in ("quantidade", "com_valor", "valor_total"):
+        summary["pendentes"][key] += summary["aguardando_formalizacao"][key]
     return {group: {**values, "valor_total": str(values["valor_total"])} for group, values in summary.items()}
 
 
