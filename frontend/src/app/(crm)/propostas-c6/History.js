@@ -145,6 +145,7 @@ function Details({ record, onClose, onUpdate }) {
 const summaryCards = [
   ["total", "Total de propostas", "todos", "text-slate-800 dark:text-slate-100"],
   ["pendentes", "Pendentes", "pendentes", "text-amber-800 dark:text-amber-300"],
+  ["aguardando_formalizacao", "Aguardando formalização", "aguardando_formalizacao", "text-blue-800 dark:text-blue-300"],
   ["recusadas", "Reprovadas ou recusadas", "recusadas", "text-red-800 dark:text-red-300"],
   ["pagas", "Pagas", "pagas", "text-emerald-800 dark:text-emerald-300"],
 ];
@@ -155,7 +156,7 @@ function ProposalSummary({ summary, error, filter, onFilter }) {
   const missingAmounts = summary ? summary.total.quantidade - summary.total.com_valor : 0;
   return (
     <section aria-label="Resumo do período" className="space-y-2">
-      <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-5">
         {summaryCards.map(([key, label, value, color]) => {
           const entry = summary?.[key];
           return (
@@ -171,7 +172,7 @@ function ProposalSummary({ summary, error, filter, onFilter }) {
         })}
       </div>
       <p className="text-xs text-slate-600 dark:text-slate-400">
-        Valores líquidos das propostas registradas no período, conforme a última situação consultada.
+        Valores líquidos das propostas registradas no período, conforme a última situação consultada. Aguardando formalização está incluído no total de pendentes.
       </p>
       {missingAmounts > 0 && (
         <p role="status" className="text-xs text-slate-600 dark:text-slate-400">
@@ -249,6 +250,24 @@ export default function C6History() {
       if (request === requestId.current) setNotice(err.message);
     } finally {
       if (request === requestId.current) setRefreshing(false);
+    }
+  }
+
+  async function onDetailUpdate(record) {
+    const request = requestId.current;
+    updateRecords([record]);
+    void refreshSummary(month, request);
+    if (record.situacao_banco) {
+      setBankStatuses((current) => [...new Set([...current, record.situacao_banco])].sort((a, b) => a.localeCompare(b, "pt-BR")));
+    }
+    if (filter === "todos") return;
+    try {
+      const matching = await api.post(`${endpoint}/buscar`, historyCriteria(search, page, filter, month));
+      if (request !== requestId.current) return;
+      setRecords(matching.slice(0, pageSize));
+      setHasMore(matching.length > pageSize);
+    } catch (err) {
+      if (request === requestId.current) setNotice(err.message);
     }
   }
 
@@ -339,13 +358,22 @@ export default function C6History() {
           <input className="mt-1 block w-full rounded-lg border border-slate-300 bg-transparent px-3 py-2 dark:border-slate-700"
             type="search" value={input} maxLength={150} onChange={(event) => setInput(event.target.value)} />
         </label>
-        <label className="text-sm font-semibold">Situação
+        <label className="text-sm font-semibold">Status da proposta
           <select className="mt-1 block max-w-full rounded-lg border border-slate-300 bg-transparent px-3 py-2 dark:border-slate-700"
             value={filter} onChange={(event) => void load(input.trim(), 0, event.target.value)}>
             <option value="todos">Todas as situações</option>
-            <option value="recusadas">Recusadas</option>
-            <option value="pendentes">Pendentes</option>
-            <option value="pagas">Pagas</option>
+            <optgroup label="Resumo por situação">
+              <option value="pendentes">Pendentes (todas)</option>
+              <option value="aguardando_formalizacao">Aguardando formalização</option>
+              <option value="recusadas">Reprovadas ou recusadas</option>
+              <option value="pagas">Pagas</option>
+              <option value="outras">Outras situações</option>
+            </optgroup>
+            <optgroup label="Status de envio (sem situação do banco)">
+              {Object.entries(localStatuses).map(([status, label]) => (
+                <option key={status} value={`local:${status}`}>{label}</option>
+              ))}
+            </optgroup>
             {!!bankStatuses.length && (
               <optgroup label="Situações retornadas pelo C6">
                 {bankStatuses.map((status) => <option key={status} value={`banco:${status}`}>{status}</option>)}
@@ -371,6 +399,7 @@ export default function C6History() {
             </div>
             <p className="text-sm">{agreementLabel(record.convenio)} · {dateLabel(record.criada_em)}{record.cpf ? ` · CPF ${record.cpf}` : record.cpf_final ? ` · CPF final ${record.cpf_final}` : ""}</p>
             <p className="font-semibold">{record.situacao_banco || localStatuses[record.status]}</p>
+            {record.status_formalizacao && <p className="text-sm">Formalização: {record.status_formalizacao}</p>}
             {record.valor_liquido != null && <p className="text-sm">Valor líquido {money.format(record.valor_liquido)}</p>}
             {record.situacao_banco && record.atividade_banco && <p className="text-sm">{record.atividade_banco}</p>}
             {record.consultada_em && <p className="text-xs text-slate-600 dark:text-slate-400">Consultada no C6 em {new Date(record.consultada_em).toLocaleString("pt-BR")}</p>}
@@ -385,7 +414,7 @@ export default function C6History() {
           <button className={secondary} disabled={loading || !hasMore} onClick={() => void load(search, page + 1)}>Próxima</button>
         </div>
       )}
-      {selected && <Details key={selected.id} record={selected} onClose={() => setSelected(null)} onUpdate={(record) => { updateRecords([record]); void refreshSummary(month, requestId.current); }} />}
+      {selected && <Details key={selected.id} record={selected} onClose={() => setSelected(null)} onUpdate={(record) => void onDetailUpdate(record)} />}
     </section>
   );
 }
