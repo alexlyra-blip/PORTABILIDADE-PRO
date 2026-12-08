@@ -1,0 +1,267 @@
+"use client";
+
+import { useEffect, useRef, useState } from "react";
+import { api } from "@/utils/api";
+import { agreements } from "./fields";
+
+const endpoint = "/c6/propostas";
+const pageSize = 10;
+const money = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" });
+const secondary = "rounded-lg border border-slate-300 px-4 py-2 font-semibold dark:border-slate-700 disabled:opacity-50";
+const localStatuses = {
+  enviada: "Enviada ao C6",
+  recusada: "Recusada pelo C6",
+  enviando: "Envio iniciado · confirme no C6",
+  em_verificacao: "Retorno inconclusivo · confirme no C6",
+};
+const agreementLabel = (key) => agreements.find(([value]) => value === key)?.[1] || key;
+const dateLabel = (value) => value?.slice(0, 10).split("-").reverse().join("/");
+const moneyLabel = (value) => value != null ? money.format(value) : null;
+const percentLabel = (value) => value != null ? `${String(value).replace(".", ",")}%` : null;
+
+function Info({ items }) {
+  return (
+    <dl className="grid gap-x-5 gap-y-3 sm:grid-cols-2">
+      {items.filter(([, value]) => value != null && value !== "").map(([label, value]) => (
+        <div key={label}>
+          <dt className="text-sm text-slate-600 dark:text-slate-400">{label}</dt>
+          <dd className="break-words font-medium">{value}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+function Details({ record, onClose, onUpdate }) {
+  const dialog = useRef(null);
+  const onUpdateRef = useRef(onUpdate);
+  onUpdateRef.current = onUpdate;
+  const [details, setDetails] = useState(null);
+  const [error, setError] = useState("");
+  const [pending, setPending] = useState(true);
+  const [copied, setCopied] = useState("");
+
+  useEffect(() => {
+    dialog.current?.showModal();
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    api.get(`${endpoint}/${record.id}/acompanhamento`)
+      .then((result) => {
+        if (!active) return;
+        setDetails(result);
+        onUpdateRef.current(result.resumo);
+      })
+      .catch((err) => { if (active) setError(err.message); })
+      .finally(() => { if (active) setPending(false); });
+    return () => { active = false; };
+  }, [record.id]);
+
+  const summary = details?.resumo || record;
+  const customer = details?.cliente || {};
+  const credit = details?.credito || {};
+  const taxes = details?.taxas || {};
+  return (
+    <dialog ref={dialog} onClose={onClose} aria-labelledby="c6-history-title"
+      className="m-auto max-h-[90vh] w-[calc(100%-2rem)] max-w-3xl overflow-auto rounded-2xl border border-slate-200 bg-white p-5 text-slate-900 backdrop:bg-slate-950/60 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 sm:p-7">
+      <header className="mb-5 flex items-center justify-between gap-4">
+        <h2 id="c6-history-title" className="text-xl font-bold">Detalhes da proposta{record.numero ? ` · ${record.numero}` : ""}</h2>
+        <button className={secondary} autoFocus onClick={() => dialog.current?.close()}>Fechar</button>
+      </header>
+      {pending && <p className="mb-4" role="status">Consultando o C6…</p>}
+      {error && <p role="alert" className="mb-4 text-red-700 dark:text-red-300">{error}</p>}
+      <div className="space-y-5">
+        <Info items={[
+          ["Cliente", customer.name || summary.cliente],
+          ["CPF", customer.tax_identifier || (summary.cpf_final ? `Final ${summary.cpf_final}` : null)],
+          ["NB / Matrícula", customer.enrolment],
+          ["Convênio", agreementLabel(summary.convenio)],
+          ["Operação", summary.operacao === "NOVA" ? "Margem livre" : "Refinanciamento"],
+          ["Registrada em", dateLabel(details?.proposta_registrada_em) || dateLabel(summary.criada_em)],
+          ["Produto", details?.produto],
+          ["Tabela", details?.tabela],
+          ["Situação", summary.situacao_banco || localStatuses[summary.status]],
+          ["Atividade no banco", summary.atividade_banco],
+          ["Atualização da atividade", dateLabel(details?.atividade_atualizada_em)],
+          ["Status da formalização", summary.status_formalizacao],
+        ]} />
+        {Object.values(credit).some((value) => value != null) && (
+          <section className="border-t border-slate-200 pt-4 dark:border-slate-700">
+            <h3 className="mb-2 font-bold">Condições da proposta</h3>
+            <Info items={[
+              ["Prazo", credit.installment_quantity ? `${credit.installment_quantity}X` : null],
+              ["Parcela", moneyLabel(credit.installment_amount)],
+              ["Valor solicitado", moneyLabel(credit.requested_amount)],
+              ["Valor bruto", moneyLabel(credit.gross_amount)],
+              ["Valor líquido", moneyLabel(credit.net_amount)],
+              ["IOF", moneyLabel(credit.iof_amount)],
+              ["Taxa mensal", percentLabel(taxes.monthly_customer_rate)],
+              ["CET mensal", percentLabel(taxes.monthly_effective_total_cost_rate)],
+              ["CET anual", percentLabel(taxes.annual_effective_total_cost_rate)],
+              ["Primeiro vencimento", dateLabel(credit.first_due_date)],
+              ["Último vencimento", dateLabel(credit.last_due_date)],
+            ]} />
+          </section>
+        )}
+        {record.numero && !pending && !error && (
+          <section className="border-t border-slate-200 pt-4 dark:border-slate-700">
+            <h3 className="mb-2 font-bold">Formalização</h3>
+            {details?.link ? (
+              <div className="flex flex-wrap gap-2">
+                <a className={secondary} href={details.link} target="_blank" rel="noreferrer">Abrir link</a>
+                <button className={secondary} onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(details.link);
+                    setCopied("Link copiado.");
+                  } catch {
+                    setCopied("Use Abrir link para acessar e copiar o endereço.");
+                  }
+                }}>Copiar link para o cliente</button>
+                {copied && <span role="status" className="self-center text-sm">{copied}</span>}
+              </div>
+            ) : <p>{details?.link_indisponivel ? "O link de formalização está indisponível no momento." : "O C6 ainda não disponibilizou um link ativo."}</p>}
+          </section>
+        )}
+      </div>
+    </dialog>
+  );
+}
+
+export default function C6History() {
+  const [input, setInput] = useState("");
+  const [search, setSearch] = useState("");
+  const [page, setPage] = useState(0);
+  const [records, setRecords] = useState([]);
+  const [hasMore, setHasMore] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [indexing, setIndexing] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [selected, setSelected] = useState(null);
+  const requestId = useRef(0);
+
+  function updateRecords(updated) {
+    const byId = new Map(updated.map((record) => [record.id, record]));
+    setRecords((current) => current.map((record) => {
+      const updatedRecord = byId.get(record.id);
+      if (!updatedRecord || (record.consultada_em || "") > (updatedRecord.consultada_em || "")) return record;
+      return updatedRecord;
+    }));
+  }
+
+  async function refresh(rows, request = requestId.current) {
+    const ids = rows.filter((record) => record.numero).map((record) => record.id);
+    if (!ids.length) return;
+    setRefreshing(true);
+    setNotice("");
+    try {
+      const result = await api.post(`${endpoint}/atualizar-status`, { ids });
+      if (request !== requestId.current) return;
+      updateRecords(result.propostas);
+      if (result.falhas.length) setNotice("Algumas propostas não puderam ser atualizadas. O histórico mostra a última situação disponível.");
+    } catch (err) {
+      if (request === requestId.current) setNotice(err.message);
+    } finally {
+      if (request === requestId.current) setRefreshing(false);
+    }
+  }
+
+  async function load(term, index) {
+    const request = ++requestId.current;
+    setLoading(true);
+    setRefreshing(false);
+    setIndexing(false);
+    setError("");
+    setNotice("");
+    setSearch(term);
+    setPage(index);
+    try {
+      const criteria = { busca: term, offset: index * pageSize, limite: pageSize + 1 };
+      let result = await api.post(`${endpoint}/buscar`, criteria);
+      const shouldIndex = index === 0 && (/\p{L}/u.test(term) || /^[0-9.\- ]+$/.test(term) && term.replace(/\D/g, "").length === 11);
+      let missed = 0;
+      if (shouldIndex && request === requestId.current) {
+        setIndexing(true);
+        let cursor = "";
+        let checked = 0;
+        try {
+          do {
+            const batch = await api.post(`${endpoint}/indexar-anteriores`, { depois_de: cursor });
+            if (request !== requestId.current) return;
+            checked += batch.consultadas;
+            missed += batch.falhas;
+            cursor = batch.proximo;
+          } while (cursor);
+          if (checked) result = await api.post(`${endpoint}/buscar`, criteria);
+        } catch {
+          missed += 1;
+        } finally {
+          if (request === requestId.current) setIndexing(false);
+        }
+      }
+      if (request !== requestId.current) return;
+      const visible = result.slice(0, pageSize);
+      setRecords(visible);
+      setHasMore(result.length > pageSize);
+      setLoading(false);
+      await refresh(visible, request);
+      if (request === requestId.current && missed) {
+        setNotice("Algumas propostas antigas não puderam ser consultadas. Tente buscar pelo número da proposta ou repita a consulta mais tarde.");
+      }
+    } catch (err) {
+      if (request === requestId.current) {
+        setRecords([]);
+        setHasMore(false);
+        setError(err.message);
+      }
+    } finally {
+      if (request === requestId.current) setLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    void load("", 0);
+    return () => { requestId.current += 1; };
+  }, []);
+
+  return (
+    <section className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 dark:border-white/10 dark:bg-slate-900">
+      <form className="flex flex-wrap items-end gap-2" onSubmit={(event) => { event.preventDefault(); void load(input.trim(), 0); }}>
+        <label className="min-w-52 flex-1 text-sm font-semibold">Número da proposta, CPF ou nome
+          <input className="mt-1 block w-full rounded-lg border border-slate-300 bg-transparent px-3 py-2 dark:border-slate-700"
+            type="search" value={input} maxLength={150} onChange={(event) => setInput(event.target.value)} />
+        </label>
+        <button className={secondary} type="submit" disabled={loading}>Buscar</button>
+        {search && <button className={secondary} type="button" onClick={() => { setInput(""); void load("", 0); }}>Limpar</button>}
+        <button className={secondary} type="button" disabled={loading || refreshing || !records.some((record) => record.numero)}
+          onClick={() => void refresh(records)}>Atualizar status</button>
+      </form>
+      {(loading || refreshing) && <p role="status">{indexing ? "Conferindo propostas antigas no C6 para localizar o cliente…" : refreshing ? "Atualizando status no C6…" : "Carregando histórico…"}</p>}
+      {error && <p role="alert" className="text-red-700 dark:text-red-300">{error}</p>}
+      {notice && <p role="status">{notice}</p>}
+      {!loading && !error && !records.length && <p>{search ? "Nenhuma proposta encontrada." : "Nenhum envio registrado."}</p>}
+      {!loading && records.map((record) => (
+        <article key={record.id} className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-300 p-4 dark:border-slate-700">
+          <div>
+            <p className="font-bold">{record.numero ? `Nº ${record.numero}` : "Envio sem número"}{record.cliente ? ` · ${record.cliente}` : ""}</p>
+            <p className="text-sm">{agreementLabel(record.convenio)} · {dateLabel(record.criada_em)}{record.cpf_final ? ` · CPF final ${record.cpf_final}` : ""}</p>
+            <p className="font-semibold">{record.situacao_banco || localStatuses[record.status]}</p>
+            {record.situacao_banco && record.atividade_banco && <p className="text-sm">{record.atividade_banco}</p>}
+            {record.consultada_em && <p className="text-xs text-slate-600 dark:text-slate-400">Consultada no C6 em {new Date(record.consultada_em).toLocaleString("pt-BR")}</p>}
+          </div>
+          <button className={secondary} onClick={() => setSelected(record)}>Detalhes da proposta</button>
+        </article>
+      ))}
+      {!!(page || hasMore) && (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <button className={secondary} disabled={loading || page === 0} onClick={() => void load(search, page - 1)}>Anterior</button>
+          <span className="text-sm">Página {page + 1}</span>
+          <button className={secondary} disabled={loading || !hasMore} onClick={() => void load(search, page + 1)}>Próxima</button>
+        </div>
+      )}
+      {selected && <Details key={selected.id} record={selected} onClose={() => setSelected(null)} onUpdate={(record) => updateRecords([record])} />}
+    </section>
+  );
+}

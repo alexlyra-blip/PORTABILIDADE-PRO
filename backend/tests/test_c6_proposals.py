@@ -1,6 +1,9 @@
 import os
+from base64 import urlsafe_b64encode
+from datetime import datetime
 from io import BytesIO
-from secrets import token_urlsafe
+from secrets import token_bytes, token_urlsafe
+from uuid import uuid4
 from types import SimpleNamespace
 
 import httpx
@@ -13,7 +16,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 os.environ.setdefault("DATABASE_URL", "sqlite+aiosqlite:///c6-tests.db")
 
 from app.database import get_db
-from app.models.sqlalchemy_models import C6Proposal
+from app.models.sqlalchemy_models import C6Proposal, C6ProposalTracking
 from app.routers import c6
 from app.routers.deps import get_current_user
 from app.services.c6_proposals import C6ProposalService, Proposal, read_offers
@@ -59,8 +62,10 @@ def terms():
 @pytest_asyncio.fixture
 async def client(monkeypatch):
     engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    monkeypatch.setenv("BANK_CREDENTIALS_ENCRYPTION_KEY", urlsafe_b64encode(token_bytes(32)).decode())
     async with engine.begin() as db:
         await db.run_sync(C6Proposal.__table__.create)
+        await db.run_sync(C6ProposalTracking.__table__.create)
     sessions = async_sessionmaker(engine, expire_on_commit=False)
 
     async def db_dependency():
@@ -88,7 +93,13 @@ async def client(monkeypatch):
         if path == "proposal" and method == "POST":
             return {"proposal_number": "90000055"}
         if path == "proposal" and method == "GET":
-            return {"situation": "Aguarda Formalização"}
+            return {
+                "proposal_number": kwargs["params"]["proposalNumber"],
+                "loan_track": {"situation": "Aguarda Formalização", "current_activity_description": "Aceite do cliente"},
+                "formalization_status": "Pendente",
+                "client": {"name": "Cliente Fictício", "tax_identifier": sample()["client"]["tax_identifier"]},
+                "credit_condition": {"installment_quantity": 96, "installment_amount": 45},
+            }
         if path == "proposal/formalization-url":
             return {"url": "https://web.c6consig.com.br/ficticio", "status": "ACTIVE"}
         raise AssertionError(path)
@@ -102,6 +113,7 @@ async def client(monkeypatch):
     app.dependency_overrides[get_current_user] = lambda: actor
 
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test/api/c6/") as http:
+        http.test_sessions = sessions
         yield http, calls, actor, credential
     await engine.dispose()
 
@@ -134,8 +146,11 @@ async def test_proposal_full_flow_and_duplicate_protection(client):
     assert sum(path == "proposal" and method == "POST" for method, path, *_ in calls) == 1
     assert (await http.get("propostas")).json()[0]["numero"] == "90000055"
     tracking = await http.get(f"propostas/{preview['id']}/acompanhamento")
-    assert tracking.json() == {"situation": "Aguarda Formalização", "current_activity_description": None,
-                               "formalization_status": None, "link": "https://web.c6consig.com.br/ficticio"}
+    assert tracking.json()["situation"] == "Aguarda Formalização"
+    assert tracking.json()["current_activity_description"] == "Aceite do cliente"
+    assert tracking.json()["resumo"]["status_formalizacao"] == "Pendente"
+    assert tracking.json()["credito"]["installment_amount"] == 45
+    assert tracking.json()["link"] == "https://web.c6consig.com.br/ficticio"
 
 
 @pytest.mark.asyncio
@@ -226,3 +241,94 @@ async def test_clt_requires_active_credential_and_reports_authorization(client, 
     assert (await http.post("clt/autorizacao/status", json={"cpf": data["cpf"]})).json()["status"] == "AUTORIZADO"
     credentials["is_active"] = False
     assert (await http.post("clt/autorizacao", json=data)).status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_terms_and_contact_validation(client):
+    http, calls, _, _ = client
+    proposal = sample()
+    proposal["installment_quantity"] = 120
+    assert (await http.post("propostas/simular", json=proposal)).status_code == 422
+
+    proposal["covenant_group"] = "SIAPE_SERVIDOR"
+    proposal["public_agency"] = "013000"
+    assert (await http.post("propostas/simular", json=proposal)).status_code == 200
+    assert calls[-1][3]["json"]["installment_quantity"] == 120
+
+    proposal["client"].update(email="nome@dominio", mobile_phone_area_code="8A", mobile_phone_number="90000000")
+    invalid = await http.post("propostas/simular", json=proposal)
+    assert invalid.status_code == 422
+    for field in ("email", "mobile_phone_area_code", "mobile_phone_number"):
+        assert any(field in message for message in invalid.json()["detail"])
+
+
+@pytest.mark.asyncio
+async def test_cep_lookup(client, monkeypatch):
+    http, _, _, _ = client
+
+    def lookup(request):
+        payload = (
+            {"logradouro": "Praça da Sé", "bairro": "Sé", "localidade": "São Paulo", "uf": "SP"}
+            if request.url.path == "/ws/01001000/json/" else {"erro": True}
+        )
+        return httpx.Response(200, json=payload)
+
+    client_class = httpx.AsyncClient
+    monkeypatch.setattr(c6.httpx, "AsyncClient", lambda **kwargs: client_class(transport=httpx.MockTransport(lookup), **kwargs))
+    valid = await http.request("GET", "propostas/cep/01001000")
+    assert valid.json() == {
+        "street": "Praça da Sé", "neighborhood": "Sé", "city": "São Paulo", "federation_unit": "SP",
+    }
+    assert (await http.request("GET", "propostas/cep/99999999")).status_code == 404
+    assert (await http.request("GET", "propostas/cep/0100")).status_code == 422
+
+
+
+@pytest.mark.asyncio
+async def test_history_search_and_status_are_scoped_to_the_operator(client):
+    http, calls, actor, _ = client
+    proposal = sample()
+    preview = (await http.post("propostas/simular", json=proposal)).json()
+    await http.post("propostas/enviar", json={"preview_id": preview["id"], "offer_index": 0, "proposal": proposal})
+
+    for term in ("90000055", "cliente ficticio", proposal["client"]["tax_identifier"]):
+        matches = (await http.post("propostas/buscar", json={"busca": term})).json()
+        assert [record["id"] for record in matches] == [preview["id"]]
+        assert matches[0]["cpf_final"] == "4725"
+        assert "cpf" not in matches[0]
+
+    actor.id += 1
+    before = len(calls)
+    assert (await http.post("propostas/buscar", json={"busca": "cliente"})).json() == []
+    assert (await http.get(f"propostas/{preview['id']}/acompanhamento")).status_code == 404
+    assert (await http.post("propostas/atualizar-status", json={"ids": [preview["id"]]})).json()["propostas"] == []
+    assert len(calls) == before
+    actor.id -= 1
+
+    updated = (await http.post("propostas/atualizar-status", json={"ids": [preview["id"]]})).json()
+    assert updated["falhas"] == []
+    assert updated["propostas"][0]["situacao_banco"] == "Aguarda Formalização"
+    assert updated["propostas"][0]["consultada_em"]
+    assert (await http.get("propostas")).json()[0]["atividade_banco"] == "Aceite do cliente"
+
+
+@pytest.mark.asyncio
+async def test_legacy_proposal_becomes_searchable_after_bank_lookup(client):
+    http, _, actor, credential = client
+    number = "90000202"
+    record_id = str(uuid4())
+    service = C6ProposalService(credential)
+    async with http.test_sessions() as db:
+        db.add(C6Proposal(
+            id=record_id, user_id=actor.id, account_key=c6.account_key(service),
+            input_key="legacy", status="enviada", offers=[], proposal_number=number,
+            covenant_group="INSS", operation_type="NOVA", expires_at=datetime.utcnow(),
+        ))
+        await db.commit()
+
+    assert (await http.post("propostas/buscar", json={"busca": "Fictício"})).json() == []
+    result = await http.post("propostas/indexar-anteriores", json={})
+    assert result.json() == {"proximo": None, "consultadas": 1, "falhas": 0}
+    matches = (await http.post("propostas/buscar", json={"busca": "FICTICIO"})).json()
+    assert matches[0]["numero"] == number
+    assert matches[0]["situacao_banco"] == "Aguarda Formalização"

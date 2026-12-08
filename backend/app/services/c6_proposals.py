@@ -13,6 +13,8 @@ UF = Annotated[str, StringConstraints(pattern=r"^(AC|AL|AP|AM|BA|CE|DF|ES|GO|MA|
 Money = Annotated[float, Field(gt=0, allow_inf_nan=False)]
 YesNo = Literal["Sim", "Nao"]
 Agreement = Literal["INSS", "SIAPE_SERVIDOR", "SIAPE_PENSIONISTA"]
+INSS_TERMS = (108, 96, 84, 72, 60, 48, 36, 24, 12)
+SIAPE_TERMS = (120, *INSS_TERMS)
 
 
 def normalize_cpf(value: str) -> str:
@@ -121,6 +123,9 @@ class Proposal(Input):
 
     @model_validator(mode="after")
     def check_agreement(self):
+        allowed_terms = INSS_TERMS if self.covenant_group == "INSS" else SIAPE_TERMS
+        if self.installment_quantity not in allowed_terms:
+            raise ValueError("Prazo inválido para o convênio. Use " + ", ".join(map(str, allowed_terms)) + " parcelas.")
         customer = self.client
         employment = customer.professional_data
         if self.covenant_group == "INSS":

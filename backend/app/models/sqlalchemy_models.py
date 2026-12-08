@@ -1056,3 +1056,17 @@ class C6Proposal(Base):
     operation_type = Column(String(24), nullable=False)
     expires_at = Column(DateTime, nullable=False, index=True)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+
+class C6ProposalTracking(Base):
+    __tablename__ = "c6_proposal_tracking"
+
+    proposal_id = Column(String(36), ForeignKey("c6_proposals.id", ondelete="CASCADE"), primary_key=True)
+    customer_name = Column(String(150))
+    search_name = Column(String(150))
+    cpf_digest = Column(String(64), index=True)
+    cpf_suffix = Column(String(4))
+    bank_situation = Column(Text)
+    bank_activity = Column(Text)
+    formalization_status = Column(Text)
+    bank_checked_at = Column(DateTime)

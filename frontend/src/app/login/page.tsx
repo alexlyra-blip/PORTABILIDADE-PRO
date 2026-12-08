@@ -177,11 +177,7 @@ export default function LoginPage() {
         localStorage.removeItem('remembered_branding');
       }
       
-      if (response.user.role === 'admin') {
-        router.push("/admin");
-      } else {
-        router.push("/dashboard");
-      }
+      router.replace("/simulador");
     } catch (err: any) {
       if (err.message && err.message.includes('Acesso negado')) {
         setError("Acesso negado. Email ou senha incorretos.");

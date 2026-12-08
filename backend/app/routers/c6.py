@@ -1,17 +1,19 @@
 from typing import Annotated, get_args
 
+import asyncio
 import csv
 import json
 import re
 from datetime import date, datetime, timedelta
 from hashlib import sha256
 from io import BytesIO, StringIO
+from unicodedata import combining, normalize
 from urllib.parse import urlsplit
 from uuid import uuid4
 from zipfile import BadZipFile, ZipFile
 
 import httpx
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Path, Query, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import Response
 from fastapi.routing import APIRoute
@@ -19,17 +21,18 @@ from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Font, PatternFill
 from openpyxl.utils.exceptions import InvalidFileException
 from pydantic import Field, ValidationError
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
 
 from app.database import get_db
-from app.models.sqlalchemy_models import C6Proposal
+from app.models.sqlalchemy_models import C6Proposal, C6ProposalTracking
 from app.routers.deps import get_current_user
+from app.services.bank_credentials_crypto import bank_lookup_digest
 from app.services.bank_credentials_service import BankCredentialsService
 from app.services.c6_bank_service import C6BankError
-from app.services.c6_proposals import Agreement, CPF, C6ProposalService, Input, Proposal, Text
+from app.services.c6_proposals import Agreement, CPF, C6ProposalService, INSS_TERMS, SIAPE_TERMS, Input, Proposal, Text
 
 class C6Route(APIRoute):
     def get_route_handler(self):
@@ -133,6 +136,30 @@ async def authorization_status(data: AuthorizationStatus, service=Depends(c6_ser
         raise bank_error(exc) from exc
 
 
+@router.get("/propostas/cep/{cep}")
+async def address_by_cep(
+    cep: Annotated[str, Path(pattern=r"^[0-9]{8}$")],
+    service=Depends(c6_service),
+):
+    try:
+        async with httpx.AsyncClient(timeout=6.0) as client:
+            response = await client.get(f"https://viacep.com.br/ws/{cep}/json/")
+            response.raise_for_status()
+            data = response.json()
+    except (httpx.HTTPError, ValueError) as exc:
+        raise HTTPException(502, "Consulta de CEP indisponível.") from exc
+    if not isinstance(data, dict):
+        raise HTTPException(502, "Consulta de CEP indisponível.")
+    if str(data.get("erro", "")).lower() == "true":
+        raise HTTPException(404, "CEP não encontrado.")
+    return {
+        "street": data.get("logradouro") or "",
+        "neighborhood": data.get("bairro") or "",
+        "city": data.get("localidade") or "",
+        "federation_unit": data.get("uf") or "",
+    }
+
+
 @router.get("/propostas/orgaos/{agreement}")
 async def agencies(agreement: Agreement, service=Depends(c6_service)):
     try:
@@ -181,7 +208,7 @@ async def submit(data: Submission, service=Depends(c6_service), db=Depends(get_d
             or preview.input_key != fingerprint(payload)):
         raise HTTPException(404, "Simulação indisponível. Valide os dados e simule novamente.")
     if preview.status in ("enviada", "em_verificacao", "enviando"):
-        return proposal_result(preview)
+        return proposal_result(preview, await db.get(C6ProposalTracking, preview.id))
     if preview.status != "simulada" or preview.expires_at <= datetime.utcnow():
         raise HTTPException(409, "Simulação expirada ou encerrada. Simule novamente.")
     if data.offer_index >= len(preview.offers):
@@ -202,13 +229,16 @@ async def submit(data: Submission, service=Depends(c6_service), db=Depends(get_d
             .values(status="enviando", submission_key=submission_key, offers=[])
             .execution_options(synchronize_session=False)
         )
+        if result.rowcount != 1:
+            raise HTTPException(409, "Envio já iniciado. Confira o histórico.")
+        db.add(C6ProposalTracking(
+            proposal_id=data.preview_id,
+            **tracking_identity(data.proposal.client.name, data.proposal.client.tax_identifier),
+        ))
         await db.commit()
     except IntegrityError as exc:
         await db.rollback()
         raise HTTPException(409, "Esse pedido já tem um envio registrado. Confira o histórico antes de prosseguir.") from exc
-    if result.rowcount != 1:
-        raise HTTPException(409, "Envio já iniciado. Confira o histórico.")
-
     proposal_number = None
     status = "em_verificacao"
     try:
@@ -228,43 +258,253 @@ async def submit(data: Submission, service=Depends(c6_service), db=Depends(get_d
     return {"id": data.preview_id, "status": status, "numero": proposal_number}
 
 
-def proposal_result(record: C6Proposal) -> dict:
+def search_name(value: str) -> str:
+    return " ".join("".join(char for char in normalize("NFKD", value.casefold()) if not combining(char)).split())
+
+
+def cpf_digest(value: str) -> str:
+    return bank_lookup_digest("c6-proposal-cpf", value)
+
+
+def tracking_identity(name, cpf) -> dict:
+    fields = {}
+    if isinstance(name, str) and name.strip():
+        fields["customer_name"] = name.strip()[:150]
+        fields["search_name"] = search_name(fields["customer_name"])[:150]
+    if isinstance(cpf, str):
+        digits = re.sub(r"[^0-9]", "", cpf)
+        if len(digits) == 11:
+            fields["cpf_digest"] = cpf_digest(digits)
+            fields["cpf_suffix"] = digits[-4:]
+    return fields
+
+
+def proposal_result(record: C6Proposal, tracking: C6ProposalTracking | None = None) -> dict:
     return {
         "id": record.id, "status": record.status, "numero": record.proposal_number,
         "convenio": record.covenant_group, "operacao": record.operation_type,
         "criada_em": record.created_at.isoformat() + "Z",
+        "cliente": tracking.customer_name if tracking else None,
+        "cpf_final": tracking.cpf_suffix if tracking else None,
+        "situacao_banco": tracking.bank_situation if tracking else None,
+        "atividade_banco": tracking.bank_activity if tracking else None,
+        "status_formalizacao": tracking.formalization_status if tracking else None,
+        "consultada_em": tracking.bank_checked_at.isoformat() + "Z" if tracking and tracking.bank_checked_at else None,
     }
 
 
-@router.get("/propostas")
-async def history(service=Depends(c6_service), db=Depends(get_db), user=Depends(get_current_user)):
-    records = await db.scalars(
-        select(C6Proposal).where(C6Proposal.user_id == user.id, C6Proposal.account_key == account_key(service),
-                                 C6Proposal.status != "simulada")
-        .order_by(C6Proposal.created_at.desc()).limit(100)
+def history_query(user_id: int, account: str):
+    return (
+        select(C6Proposal, C6ProposalTracking)
+        .outerjoin(C6ProposalTracking, C6ProposalTracking.proposal_id == C6Proposal.id)
+        .where(C6Proposal.user_id == user_id, C6Proposal.account_key == account, C6Proposal.status != "simulada")
     )
-    return [proposal_result(record) for record in records]
+
+
+@router.get("/propostas")
+async def history(
+    service=Depends(c6_service), db=Depends(get_db), user=Depends(get_current_user),
+    offset: Annotated[int, Query(ge=0)] = 0,
+    limite: Annotated[int, Query(ge=1, le=100)] = 100,
+):
+    return await search_history(db, user.id, account_key(service), "", offset, limite)
+
+
+async def search_history(db, user_id: int, account: str, busca: str, offset: int, limite: int):
+    query = history_query(user_id, account)
+    search = busca.strip()
+    if search:
+        if re.fullmatch(r"[0-9.\- ]+", search):
+            digits = re.sub(r"[^0-9]", "", search)
+            matches = [C6Proposal.proposal_number.contains(digits, autoescape=True)] if digits else []
+            if len(digits) == 11:
+                matches.append(C6ProposalTracking.cpf_digest == cpf_digest(digits))
+        else:
+            matches = [C6ProposalTracking.search_name.contains(search_name(search), autoescape=True)]
+        if not matches:
+            return []
+        query = query.where(or_(*matches))
+    records = await db.execute(query.order_by(C6Proposal.created_at.desc(), C6Proposal.id.desc()).offset(offset).limit(limite))
+    return [proposal_result(record, tracking) for record, tracking in records]
+
+
+class HistorySearch(Input):
+    busca: Annotated[str, Field(max_length=150)] = ""
+    offset: Annotated[int, Field(ge=0)] = 0
+    limite: Annotated[int, Field(ge=1, le=100)] = 100
+
+
+@router.post("/propostas/buscar")
+async def history_search(
+    data: HistorySearch,
+    service=Depends(c6_service), db=Depends(get_db), user=Depends(get_current_user),
+):
+    return await search_history(db, user.id, account_key(service), data.busca, data.offset, data.limite)
+
+
+class StatusRefresh(Input):
+    ids: Annotated[list[Annotated[str, Field(min_length=36, max_length=36)]], Field(min_length=1, max_length=10)]
+
+
+def bank_section(data: dict, field: str) -> dict:
+    value = data.get(field)
+    return value if isinstance(value, dict) else {}
+
+
+def extract_status(data: dict) -> dict:
+    track = bank_section(data, "loan_track")
+    return {
+        "situation": track.get("situation") or data.get("situation"),
+        "current_activity_description": track.get("current_activity_description") or data.get("current_activity_description"),
+        "formalization_status": data.get("formalization_status"),
+    }
+
+
+async def get_bank_proposal(service: C6ProposalService, number: str) -> dict:
+    data = await service.request("GET", "proposal", "c6bank_fgts_consult_v2", params={"proposalNumber": number})
+    if not isinstance(data, dict):
+        raise ValueError("Resposta de proposta inválida.")
+    returned_number = data.get("proposal_number")
+    if returned_number is not None and str(returned_number) != number:
+        raise ValueError("Proposta retornada diverge da consulta.")
+    return data
+
+
+async def save_tracking(db, record_id: str, data: dict, checked_at: datetime):
+    # Serializa gravações por proposta, incluindo registros criados antes do histórico detalhado.
+    await db.execute(select(C6Proposal.id).where(C6Proposal.id == record_id).with_for_update())
+    tracking = await db.get(C6ProposalTracking, record_id)
+    if tracking is None:
+        tracking = C6ProposalTracking(proposal_id=record_id)
+        db.add(tracking)
+    if tracking.bank_checked_at and tracking.bank_checked_at > checked_at:
+        return
+    client = bank_section(data, "client")
+    for field, value in tracking_identity(client.get("name"), client.get("tax_identifier")).items():
+        setattr(tracking, field, value)
+    status = extract_status(data)
+    for field, key in (("bank_situation", "situation"), ("bank_activity", "current_activity_description"),
+                       ("formalization_status", "formalization_status")):
+        value = status[key]
+        if value is not None and isinstance(value, (str, int)):
+            setattr(tracking, field, str(value))
+    tracking.bank_checked_at = checked_at
+
+
+async def refresh_targets(service, db, targets):
+    if not targets:
+        return []
+    try:
+        await service.autenticar()
+    except (C6BankError, httpx.HTTPError, ValueError) as exc:
+        raise bank_error(exc) from exc
+
+    semaphore = asyncio.Semaphore(3)
+
+    async def read_status(record_id, number):
+        async with semaphore:
+            checked_at = datetime.utcnow()
+            try:
+                return record_id, await get_bank_proposal(service, number), checked_at
+            except (C6BankError, httpx.HTTPError, ValueError):
+                return record_id, None, checked_at
+
+    results = await asyncio.gather(*(read_status(record_id, number) for record_id, number in targets))
+    failures = []
+    # Mantém a ordem de aquisição dos bloqueios igual entre duas atualizações concorrentes.
+    for record_id, data, checked_at in sorted(results):
+        if data is None:
+            failures.append(record_id)
+        else:
+            await save_tracking(db, record_id, data, checked_at)
+    await db.commit()
+    return failures
+
+
+@router.post("/propostas/atualizar-status")
+async def refresh_status(
+    payload: StatusRefresh, service=Depends(c6_service), db=Depends(get_db), user=Depends(get_current_user),
+):
+    query = history_query(user.id, account_key(service)).where(C6Proposal.id.in_(payload.ids))
+    records = (await db.execute(query)).all()
+    targets = [(record.id, record.proposal_number) for record, _ in records if record.proposal_number]
+    await db.rollback()
+    failures = await refresh_targets(service, db, targets)
+    records = await db.execute(query)
+    return {"propostas": [proposal_result(record, tracking) for record, tracking in records], "falhas": failures}
+
+
+class LegacyLookup(Input):
+    depois_de: Annotated[str, Field(max_length=36)] = ""
+
+
+@router.post("/propostas/indexar-anteriores")
+async def index_legacy(
+    payload: LegacyLookup, service=Depends(c6_service), db=Depends(get_db), user=Depends(get_current_user),
+):
+    query = history_query(user.id, account_key(service)).where(
+        C6Proposal.proposal_number.is_not(None), C6Proposal.id > payload.depois_de,
+        or_(C6ProposalTracking.customer_name.is_(None), C6ProposalTracking.cpf_digest.is_(None)),
+    )
+    records = (await db.execute(query.order_by(C6Proposal.id).limit(4))).all()
+    targets = [(record.id, record.proposal_number) for record, _ in records[:3]]
+    await db.rollback()
+    failures = await refresh_targets(service, db, targets)
+    return {
+        "proximo": targets[-1][0] if len(records) > 3 else None,
+        "consultadas": len(targets),
+        "falhas": len(failures),
+    }
 
 
 @router.get("/propostas/{record_id}/acompanhamento")
 async def follow_up(record_id: str, service=Depends(c6_service), db=Depends(get_db), user=Depends(get_current_user)):
-    record = await db.get(C6Proposal, record_id)
-    if not record or record.user_id != user.id or record.account_key != account_key(service) or not record.proposal_number:
+    query = history_query(user.id, account_key(service)).where(C6Proposal.id == record_id)
+    row = (await db.execute(query)).one_or_none()
+    if not row:
         raise HTTPException(404, "Proposta C6 indisponível.")
-    params = {"proposalNumber": record.proposal_number}
+    record, tracking = row
+    result = {"resumo": proposal_result(record, tracking)}
+    number = record.proposal_number
     await db.rollback()
+    if not number:
+        return result
+
+    params = {"proposalNumber": number}
+    checked_at = datetime.utcnow()
     try:
-        data = await service.request("GET", "proposal", "c6bank_fgts_consult_v2", params=params)
+        data = await get_bank_proposal(service, number)
     except (C6BankError, httpx.HTTPError, ValueError) as exc:
         raise bank_error(exc) from exc
-    result = {key: data.get(key) for key in ("situation", "current_activity_description", "formalization_status")}
+    await save_tracking(db, record_id, data, checked_at)
+    await db.commit()
+    record, tracking = (await db.execute(query)).one()
+    result.update(extract_status(data))
+    result["resumo"] = proposal_result(record, tracking)
+    await db.rollback()
+    client = bank_section(data, "client")
+    credit = bank_section(data, "credit_condition")
+    result.update({
+        "cliente": {field: client.get(field) for field in ("name", "tax_identifier", "enrolment", "birth_date")},
+        "credito": {field: credit.get(field) for field in ("requested_amount", "gross_amount", "principal_amount",
+                     "net_amount", "installment_quantity", "installment_amount", "iof_amount", "first_due_date", "last_due_date")},
+        "taxas": {field: bank_section(credit, "taxes").get(field) for field in (
+            "monthly_customer_rate", "annual_customer_rate", "monthly_effective_total_cost_rate",
+            "annual_effective_total_cost_rate")},
+        "produto": bank_section(data, "product").get("description"),
+        "tabela": data.get("financing_table_code"),
+        "proposta_registrada_em": data.get("registration_date"),
+        "atividade_atualizada_em": bank_section(data, "loan_track").get("activity_last_update"),
+    })
     try:
         formalization = await service.request("GET", "proposal/formalization-url", "c6bank_url_consult_v1", params=params)
     except (C6BankError, httpx.HTTPError, ValueError):
+        result["link_indisponivel"] = True
         return result
-    url = bank_link(formalization.get("url"))
-    if formalization.get("status") == "ACTIVE" and url:
-        result["link"] = url
+    if isinstance(formalization, dict):
+        url = bank_link(formalization.get("url"))
+        if formalization.get("status") == "ACTIVE" and url:
+            result["link"] = url
     return result
 
 
@@ -396,6 +636,8 @@ async def spreadsheet_template(service=Depends(c6_service)):
         "operation_type: NOVA (margem livre) ou REFINANCIAMENTO. Separe os contratos com |.",
         "formalization_subtype: DIGITAL_WEB ou PLUS.",
         "simulation_type: POR_VALOR_SOLICITADO ou POR_VALOR_PARCELA. Preencha o valor em amount.",
+        "Prazos INSS: " + ", ".join(map(str, INSS_TERMS)) + " parcelas.",
+        "Prazos SIAPE: " + ", ".join(map(str, SIAPE_TERMS)) + " parcelas.",
         "Sentido de Sim / Nao: use a grafia do banco sem acento.",
         "INSS: preencha a espécie, o UF, a forma de recebimento e os campos client.bank_data.",
         "INSS com benefício em conta: os dados de liberação são preenchidos a partir da conta do benefício.",

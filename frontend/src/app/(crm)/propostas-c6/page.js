@@ -4,7 +4,10 @@ import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import PageHeader from "@/components/PageHeader";
 import { api } from "@/utils/api";
-import { agreements, groups, initial, toProposal } from "./fields";
+import { inssSpecies } from "@/utils/inssSpecies";
+import { groups, initial, inssTerms, siapeTerms, toProposal } from "./fields";
+import C6History from "./History";
+import upags from "./upags.json";
 
 const panel = "rounded-2xl border border-slate-200 bg-white p-5 dark:border-white/10 dark:bg-slate-900";
 const control = "mt-1 w-full rounded-lg border border-slate-300 bg-transparent px-3 py-2 dark:border-slate-700";
@@ -12,6 +15,13 @@ const button = "rounded-lg bg-blue-700 px-4 py-2 font-semibold text-white hover:
 const secondary = "rounded-lg border border-slate-300 px-4 py-2 font-semibold dark:border-slate-700 disabled:opacity-50";
 const endpoint = "/c6/propostas";
 const money = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" });
+
+const cepField = "client.address.zip_code";
+const addressFields = ["street", "neighborhood", "city", "federation_unit"];
+const emailPattern = String.raw`[^\s@]+@[^\s@]+\.[^\s@]+`;
+const emailRegex = new RegExp(`^${emailPattern}$`);
+const onlyDigits = (value) => value.replace(/\D/g, "");
+const searchKey = (value) => value.normalize("NFD").replace(/\p{Diacritic}/gu, "").toLowerCase();
 
 const labels = {
   enviada: "Enviada ao C6",
@@ -61,12 +71,11 @@ export default function C6ProposalsPage() {
   const [values, setValues] = useState(initial);
   const [representative, setRepresentative] = useState(false);
   const [availability, setAvailability] = useState(null);
-  const [agencyList, setAgencyList] = useState([]);
-  const [agencyError, setAgencyError] = useState("");
+  const [agencySearch, setAgencySearch] = useState("");
+  const [cepStatus, setCepStatus] = useState("");
+  const [emailVisited, setEmailVisited] = useState(false);
   const [manual, setManual] = useState(null);
   const [rows, setRows] = useState([]);
-  const [history, setHistory] = useState([]);
-  const [followUp, setFollowUp] = useState({});
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
@@ -78,16 +87,39 @@ export default function C6ProposalsPage() {
       .catch((err) => { setAvailability(false); setError(err.message); });
   }, []);
 
+  const cep = values[cepField] || "";
   useEffect(() => {
-    if (!availability?.ativo || values.covenant_group === "INSS") return;
+    if (mode !== "manual" || cep.length !== 8) return;
     let current = true;
-    api.get(`${endpoint}/orgaos/${values.covenant_group}`)
-      .then((items) => { if (current) setAgencyList(items); })
-      .catch((err) => { if (current) setAgencyError(err.message); });
+    setCepStatus("Consultando o CEP…");
+    api.get(`${endpoint}/cep/${cep}`).then((address) => {
+      if (!current) return;
+      setValues((previous) => {
+        if (previous[cepField] !== cep) return previous;
+        const fields = { ...previous };
+        for (const field of addressFields) {
+          const path = `client.address.${field}`;
+          if (!fields[path] && address[field]) fields[path] = address[field];
+        }
+        return fields;
+      });
+      setManual(null);
+      setCepStatus(address.street ? "Confira o endereço e informe o número." : "Confira a cidade e a UF. Preencha os campos restantes.");
+    }).catch((error) => {
+      if (!current) return;
+      setCepStatus(error.message.includes("CEP não encontrado")
+        ? "CEP não encontrado. Confira o número ou preencha o endereço manualmente."
+        : "Consulta de CEP indisponível. Você pode preencher o endereço manualmente.");
+    });
     return () => { current = false; };
-  }, [availability, values.covenant_group]);
+  }, [cep, mode]);
 
   const isInss = values.covenant_group === "INSS";
+  const terms = isInss ? inssTerms : siapeTerms;
+  const agencyOptions = (upags[values.covenant_group] || [])
+    .filter(([code, name]) => code === values.public_agency || searchKey(`${code} ${name}`).includes(searchKey(agencySearch.trim())))
+    .map(([code, name]) => [code, `${code} · ${name}`]);
+  const emailInvalid = emailVisited && !!values["client.email"] && !emailRegex.test(values["client.email"]);
   const visibleGroups = groups.filter(([title]) => {
     if (title === "Conta de recebimento do benefício") return isInss;
     if (title === "Conta para liberação") return !isInss || values["client.benefit_data.receive_card_benefit"] !== "Nao";
@@ -102,15 +134,19 @@ export default function C6ProposalsPage() {
   })]);
 
   function change(path, value) {
-    if (path === "covenant_group") {
-      setAgencyList([]);
-      setAgencyError("");
-    }
-    setValues((previous) => ({
-      ...previous,
-      [path]: value,
-      ...(path === "covenant_group" ? { public_agency: value === "INSS" ? "000001" : "" } : {}),
-    }));
+    if (path === "covenant_group") setAgencySearch("");
+    if (path === cepField) setCepStatus("");
+    setValues((previous) => {
+      const next = { ...previous, [path]: value };
+      if (path === "covenant_group") {
+        next.public_agency = value === "INSS" ? "000001" : "";
+        next.installment_quantity = String(value === "INSS" ? inssTerms[0] : siapeTerms[0]);
+      }
+      if (path === cepField && previous[cepField]?.length === 8 && previous[cepField] !== value) {
+        for (const field of [...addressFields, "number"]) delete next[`client.address.${field}`];
+      }
+      return next;
+    });
     setManual(null);
     setMessage("");
   }
@@ -156,13 +192,12 @@ export default function C6ProposalsPage() {
     setMode(next);
     setError("");
     setMessage("");
-    if (next === "historico") run("Carregando histórico…", async () => setHistory(await api.get(endpoint)));
   }
 
   const pending = rows.filter((row) => row.ofertas && row.selected !== null && row.checked && !row.result);
   return (
     <div className="mx-auto max-w-[1300px] space-y-5 pb-12">
-      <PageHeader title="Propostas" highlight="C6 Bank" subtitle="Consignado INSS e SIAPE" />
+      <PageHeader title="Digitação" highlight="Propostas" subtitle="C6 Bank · Consignado INSS e SIAPE" />
       {availability === null && <p role="status">Verificando credencial C6…</p>}
       {availability === false && <Link className={secondary} href="/credenciais-bancarias">Configurar credencial C6</Link>}
       {availability?.ativo && !availability.promotora_configurada && (
@@ -185,29 +220,54 @@ export default function C6ProposalsPage() {
                 <legend className="px-2 text-lg font-bold">{title}</legend>
                 <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
                   {fields.map(([path, label, type]) => {
-                    const choices = type === "agency" && !isInss && agencyList.length
-                      ? agencyList.map(({ code, description }) => [code, `${code} · ${description}`])
+                    const choices = type === "agency" ? isInss ? [["000001", "000001 · INSS"]] : agencyOptions
+                      : type === "term" ? terms.map((term) => [String(term), `${term}X`])
+                      : type === "benefit" ? inssSpecies.map(({ value, label }) => [value, label])
                       : Array.isArray(type) ? type : null;
+                    const digits = { ddd: 2, phone: 9, cep: 8 }[type];
                     const props = {
                       className: control, value: values[path] || "",
                       required: !["optional", "optional-date"].includes(type),
-                      onChange: (event) => change(path, event.target.value),
+                      onChange: (event) => {
+                        const value = event.target.value;
+                        if (digits) change(path, onlyDigits(value).slice(0, digits));
+                        else if (type === "currency") {
+                          const cents = onlyDigits(value).slice(0, 12);
+                          change(path, cents ? money.format(Number(cents) / 100) : "");
+                        } else change(path, value);
+                      },
                     };
                     return (
-                      <label key={path} className="block text-sm font-medium">
-                        {label}{!props.required && " (opcional)"}
-                        {choices ? <select {...props}><option value="">Selecione</option>
-                          {choices.map((choice) => {
-                            const [code, name] = Array.isArray(choice) ? choice : [choice, choice];
-                            return <option value={code} key={code}>{name}</option>;
-                          })}
-                        </select> : <input {...props} type={type === "optional-date" ? "date" : ["date", "email"].includes(type) ? type : "text"}
-                          inputMode={type === "money" ? "decimal" : type === "integer" ? "numeric" : undefined} />}
-                      </label>
+                      <div key={path} className={type === "agency" && !isInss ? "sm:col-span-2" : ""}>
+                        {type === "agency" && !isInss && (
+                          <label className="mb-2 block text-sm font-medium">Buscar UPAG por código ou nome
+                            <input className={control} value={agencySearch} type="search"
+                              onChange={(event) => setAgencySearch(event.target.value)} />
+                          </label>
+                        )}
+                        <label className="block text-sm font-medium">
+                          {label}{!props.required && " (opcional)"}
+                          {choices ? <select {...props}><option value="">{choices.length ? "Selecione" : "Nenhuma opção encontrada"}</option>
+                            {choices.map((choice) => {
+                              const [code, name] = Array.isArray(choice) ? choice : [choice, choice];
+                              return <option value={code} key={code}>{name}</option>;
+                            })}
+                          </select> : <input {...props}
+                            type={type === "optional-date" ? "date" : ["date", "email"].includes(type) ? type : "text"}
+                            inputMode={digits || type === "currency" ? "numeric" : type === "money" ? "decimal" : undefined}
+                            pattern={type === "email" ? emailPattern : type === "phone" ? "9[0-9]{8}" : digits ? `[0-9]{${digits}}` : undefined}
+                            placeholder={({ ddd: "Ex. 81", phone: "9 dígitos, sem DDD", cep: "8 dígitos", currency: "R$ 0,00" })[type]}
+                            aria-invalid={type === "email" && emailInvalid ? true : undefined}
+                            aria-describedby={type === "email" && emailInvalid ? "c6-email-error" : type === "cep" ? "c6-cep-status" : undefined}
+                            onBlur={type === "email" ? () => setEmailVisited(true) : undefined}
+                            onInvalid={type === "email" ? () => setEmailVisited(true) : undefined} />}
+                        </label>
+                        {type === "email" && emailInvalid && <p id="c6-email-error" className="mt-1 text-sm text-red-700 dark:text-red-300">Informe um e-mail válido, como nome@dominio.com.br.</p>}
+                        {type === "cep" && <p id="c6-cep-status" role="status" className="mt-1 text-sm">{cepStatus}</p>}
+                      </div>
                     );
                   })}
                 </div>
-                {title === "Operação e correspondente" && agencyError && <p role="status" className="mt-2 text-sm">Lista de órgãos indisponível. Informe o código UPAG do C6.</p>}
               </fieldset>
             ))}
             <label className="flex gap-2">
@@ -300,27 +360,7 @@ export default function C6ProposalsPage() {
               setMessage("Envio concluído. Confira o resultado de cada linha.");
             })}>Confirmar envio de {pending.length} {pending.length === 1 ? "proposta" : "propostas"}</button>}
         </section>}
-        {mode === "historico" && <section className={panel + " space-y-3"}>
-          <button className={secondary} disabled={!!busy} onClick={() => selectMode("historico")}>Atualizar histórico</button>
-          {!history.length && !busy && <p>Nenhum envio registrado.</p>}
-          {history.map((record) => (
-            <article key={record.id} className="rounded-lg border border-slate-300 p-4 dark:border-slate-700">
-              <p className="font-semibold">{labels[record.status]} {record.numero && `· Nº ${record.numero}`}</p>
-              <p>{agreements.find(([key]) => key === record.convenio)?.[1]} · {new Date(record.criada_em).toLocaleString("pt-BR")}</p>
-              {record.numero && <button className={secondary + " mt-2"} disabled={!!busy}
-                onClick={() => run("Consultando proposta…", async () => {
-                  const result = await api.get(`${endpoint}/${record.id}/acompanhamento`);
-                  setFollowUp((current) => ({ ...current, [record.id]: result }));
-                })}>Consultar situação e formalização</button>}
-              {followUp[record.id] && <div className="mt-2">
-                <p>{[followUp[record.id].situation, followUp[record.id].current_activity_description, followUp[record.id].formalization_status].filter(Boolean).join(" · ")}</p>
-                {followUp[record.id].link
-                  ? <a href={followUp[record.id].link} target="_blank" rel="noreferrer" className="underline">Abrir link de formalização</a>
-                  : <p>O C6 ainda não disponibilizou um link ativo.</p>}
-              </div>}
-            </article>
-          ))}
-        </section>}
+        {mode === "historico" && <C6History />}
       </>}
     </div>
   );

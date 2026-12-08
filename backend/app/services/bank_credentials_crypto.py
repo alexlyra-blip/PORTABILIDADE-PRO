@@ -1,4 +1,5 @@
 import base64
+import hmac
 import json
 import os
 from typing import Any, Dict, Optional
@@ -38,6 +39,10 @@ def _get_key() -> bytes:
         )
 
     return key
+
+
+def bank_lookup_digest(namespace: str, value: str) -> str:
+    return hmac.digest(_get_key(), f"{namespace}:{value}".encode(), "sha256").hex()
 
 
 def encrypt_text(value: Optional[str]) -> Optional[str]:
