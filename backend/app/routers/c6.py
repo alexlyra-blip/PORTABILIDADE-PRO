@@ -5,7 +5,8 @@ import csv
 import json
 import logging
 import re
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal, InvalidOperation
 from hashlib import sha256
 from io import BytesIO, StringIO
 from unicodedata import combining, normalize
@@ -22,7 +23,7 @@ from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Font, PatternFill
 from openpyxl.utils.exceptions import InvalidFileException
 from pydantic import Field, ValidationError
-from sqlalchemy import and_, delete, func, or_, select, update
+from sqlalchemy import and_, case, delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
@@ -56,6 +57,7 @@ router = APIRouter(prefix="/c6", route_class=C6Route)
 MAX_ROWS = 50
 MAX_FILE_SIZE = 1_000_000
 PREVIEW_MINUTES = 30
+HISTORY_TIMEZONE = timezone(timedelta(hours=-3))
 SUBMISSION_AUTH_TIMEOUT = 10
 SUBMISSION_BANK_TIMEOUT = 16
 logger = logging.getLogger("uvicorn.error")
@@ -262,6 +264,7 @@ async def submit(data: Submission, service=Depends(c6_service), db=Depends(get_d
             raise HTTPException(409, "Envio já iniciado. Confira o histórico.")
         db.add(C6ProposalTracking(
             proposal_id=data.preview_id,
+            released_amount=read_released_amount(offer.get("credit_condition", {})),
             **tracking_identity(data.proposal.client.name, data.proposal.client.tax_identifier),
         ))
         await db.commit()
@@ -334,6 +337,17 @@ def tracking_identity(name, cpf) -> dict:
     return fields
 
 
+def read_released_amount(credit: dict) -> Decimal | None:
+    for field in ("client_amount", "net_amount"):
+        try:
+            value = Decimal(str(credit.get(field)))
+        except (InvalidOperation, ValueError):
+            continue
+        if value.is_finite() and 0 < value <= Decimal("9999999999999.99"):
+            return value.quantize(Decimal("0.01"))
+    return None
+
+
 def tracking_cpf(tracking: C6ProposalTracking | None) -> str | None:
     if tracking and tracking.cpf_encrypted:
         try:
@@ -351,6 +365,7 @@ def proposal_result(record: C6Proposal, tracking: C6ProposalTracking | None = No
         "cliente": tracking.customer_name if tracking else None,
         "cpf": tracking_cpf(tracking),
         "cpf_final": tracking.cpf_suffix if tracking else None,
+        "valor_liquido": str(tracking.released_amount) if tracking and tracking.released_amount is not None else None,
         "situacao_banco": tracking.bank_situation if tracking else None,
         "atividade_banco": tracking.bank_activity if tracking else None,
         "status_formalizacao": tracking.formalization_status if tracking else None,
@@ -375,26 +390,52 @@ async def history(
     return await search_history(db, user.id, account_key(service), "", offset, limite)
 
 
+def history_category():
+    situation = func.lower(func.trim(func.replace(
+        func.replace(func.coalesce(C6ProposalTracking.bank_situation, ""), "Á", "á"), "_", " ",
+    )))
+    rejected = or_(C6Proposal.status == "recusada", *(
+        situation.contains(term) for term in ("recus", "reprov", "rejeit", "indefer", "reject", "denied")
+    ))
+    paid = or_(
+        situation.in_(("pago", "paga", "paid", "proposta paga", "pagamento efetuado",
+                       "pagamento realizado", "pagamento confirmado")),
+        situation.startswith("pago ao cliente"), situation.startswith("paga ao cliente"),
+    )
+    pending = or_(
+        C6Proposal.status.in_(("enviando", "em_verificacao")),
+        and_(C6Proposal.status == "enviada", C6ProposalTracking.bank_situation.is_(None)),
+        situation.in_(("análise", "analise")),
+        *(situation.contains(term) for term in ("aguard", "pendent", "em análise", "em analise", "em processamento",
+                                               "em andamento", "em formaliz", "pending")),
+    )
+    return case((rejected, "recusadas"), (paid, "pagas"), (pending, "pendentes"), else_="outras")
+
+
+HistoryMonth = Annotated[str, Field(pattern=r"^(?:20[0-9]{2}|21[0-9]{2})-(?:0[1-9]|1[0-2])$")]
+
+
+def history_period(query, mes: str | None):
+    if not mes:
+        return query
+    year, month = map(int, mes.split("-"))
+    start = datetime(year, month, 1, tzinfo=HISTORY_TIMEZONE)
+    end = datetime(year + (month == 12), month % 12 + 1, 1, tzinfo=HISTORY_TIMEZONE)
+    return query.where(
+        C6Proposal.created_at >= start.astimezone(timezone.utc).replace(tzinfo=None),
+        C6Proposal.created_at < end.astimezone(timezone.utc).replace(tzinfo=None),
+    )
+
+
 async def search_history(
     db, user_id: int, account: str, busca: str, offset: int, limite: int,
-    filtro: str = "todos", situacao_banco: str | None = None,
+    filtro: str = "todos", situacao_banco: str | None = None, mes: str | None = None,
 ):
-    query = history_query(user_id, account)
+    query = history_period(history_query(user_id, account), mes)
     if situacao_banco:
         query = query.where(C6ProposalTracking.bank_situation == situacao_banco)
-    elif filtro == "recusadas":
-        situation = func.lower(func.coalesce(C6ProposalTracking.bank_situation, ""))
-        query = query.where(or_(C6Proposal.status == "recusada", *(
-            situation.contains(term) for term in ("recus", "reprov", "rejeit", "indefer", "reject", "denied")
-        )))
-    elif filtro == "pendentes":
-        situation = func.lower(func.replace(func.coalesce(C6ProposalTracking.bank_situation, ""), "Á", "á"))
-        query = query.where(or_(
-            C6Proposal.status.in_(("enviando", "em_verificacao")),
-            and_(C6Proposal.status == "enviada", C6ProposalTracking.bank_situation.is_(None)),
-            situation.in_(("análise", "analise")),
-            *(situation.contains(term) for term in ("aguard", "pendent", "em análise", "em analise", "em processamento", "em andamento", "em formaliz", "pending")),
-        ))
+    elif filtro != "todos":
+        query = query.where(history_category() == filtro)
     search = busca.strip()
     if search:
         if re.fullmatch(r"[0-9.\- ]+", search):
@@ -412,7 +453,8 @@ async def search_history(
 
 
 class HistorySearch(Input):
-    filtro: Literal["todos", "recusadas", "pendentes"] = "todos"
+    filtro: Literal["todos", "recusadas", "pendentes", "pagas"] = "todos"
+    mes: HistoryMonth | None = None
     situacao_banco: Annotated[str, Field(min_length=1, max_length=200)] | None = None
     busca: Annotated[str, Field(max_length=150)] = ""
     offset: Annotated[int, Field(ge=0)] = 0
@@ -425,8 +467,31 @@ async def history_search(
     service=Depends(c6_service), db=Depends(get_db), user=Depends(get_current_user),
 ):
     return await search_history(
-        db, user.id, account_key(service), data.busca, data.offset, data.limite, data.filtro, data.situacao_banco,
+        db, user.id, account_key(service), data.busca, data.offset, data.limite, data.filtro, data.situacao_banco, data.mes,
     )
+
+
+@router.get("/propostas/resumo")
+async def history_summary(
+    mes: Annotated[str, Query(pattern=r"^(?:20[0-9]{2}|21[0-9]{2})-(?:0[1-9]|1[0-2])$")] | None = None,
+    service=Depends(c6_service), db=Depends(get_db), user=Depends(get_current_user),
+):
+    category = history_category().label("category")
+    amount = C6ProposalTracking.released_amount
+    query = history_period(history_query(user.id, account_key(service)), mes).with_only_columns(
+        category, func.count(C6Proposal.id), func.count(amount), func.sum(amount), maintain_column_froms=True,
+    )
+    rows = await db.execute(query.group_by(category))
+    summary = {key: {"quantidade": 0, "com_valor": 0, "valor_total": Decimal("0.00")}
+               for key in ("total", "pendentes", "recusadas", "pagas")}
+    for group, count, with_amount, total_amount in rows:
+        amount_sum = total_amount or Decimal("0.00")
+        if group in summary:
+            summary[group] = {"quantidade": count, "com_valor": with_amount, "valor_total": amount_sum}
+        summary["total"]["quantidade"] += count
+        summary["total"]["com_valor"] += with_amount
+        summary["total"]["valor_total"] += amount_sum
+    return {group: {**values, "valor_total": str(values["valor_total"])} for group, values in summary.items()}
 
 
 @router.get("/propostas/situacoes")
@@ -482,6 +547,9 @@ async def save_tracking(db, record_id: str, data: dict, checked_at: datetime):
         value = status[key]
         if value is not None and isinstance(value, (str, int)):
             setattr(tracking, field, str(value))
+    amount = read_released_amount(bank_section(data, "credit_condition"))
+    if amount is not None:
+        tracking.released_amount = amount
     tracking.bank_checked_at = checked_at
 
 

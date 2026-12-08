@@ -1071,3 +1071,4 @@ class C6ProposalTracking(Base):
     bank_activity = Column(Text)
     formalization_status = Column(Text)
     bank_checked_at = Column(DateTime)
+    released_amount = Column(Numeric(15, 2))

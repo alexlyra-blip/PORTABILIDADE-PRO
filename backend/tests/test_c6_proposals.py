@@ -1,6 +1,7 @@
 import os
 from base64 import urlsafe_b64encode
 from datetime import datetime
+from decimal import Decimal
 from io import BytesIO
 from secrets import token_bytes, token_urlsafe
 from uuid import uuid4
@@ -98,7 +99,7 @@ async def client(monkeypatch):
                 "loan_track": {"situation": "Aguarda Formalização", "current_activity_description": "Aceite do cliente"},
                 "formalization_status": "Pendente",
                 "client": {"name": "Cliente Fictício", "tax_identifier": sample()["client"]["tax_identifier"]},
-                "credit_condition": {"installment_quantity": 96, "installment_amount": 45},
+                "credit_condition": {"installment_quantity": 96, "installment_amount": 45, "net_amount": 975},
             }
         if path == "proposal/formalization-url":
             return {"url": "https://web.c6consig.com.br/ficticio", "status": "ACTIVE"}
@@ -151,6 +152,7 @@ async def test_proposal_full_flow_and_duplicate_protection(client):
     assert tracking.json()["current_activity_description"] == "Aceite do cliente"
     assert tracking.json()["resumo"]["status_formalizacao"] == "Pendente"
     assert tracking.json()["credito"]["installment_amount"] == 45
+    assert tracking.json()["resumo"]["valor_liquido"] == "975.00"
     assert tracking.json()["link"] == "https://web.c6consig.com.br/ficticio"
 
 
@@ -503,3 +505,45 @@ async def test_history_filters_combine_search_pagination_and_bank_statuses(clien
     actor.id += 1
     assert (await http.get("propostas/situacoes")).json() == []
     assert await numbers(filtro="recusadas") == set()
+
+
+@pytest.mark.asyncio
+async def test_history_month_summary_and_paid_filter_match_local_calendar(client):
+    http, _, actor, credential = client
+    account = c6.account_key(C6ProposalService(credential))
+    cases = [
+        ("1", "enviada", "Pagamento efetuado", "1500.10", datetime(2026, 12, 1, 3)),
+        ("2", "enviada", "Aguarda pagamento", "550.25", datetime(2026, 12, 9)),
+        ("3", "recusada", None, "349.65", datetime(2026, 12, 10)),
+        ("4", "enviada", "Proposta reprovada", None, datetime(2026, 12, 11)),
+        ("5", "enviada", "Aprovada", "400.00", datetime(2026, 12, 12)),
+        ("6", "enviada", "PAGA", "300.00", datetime(2026, 12, 1, 2, 59)),
+        ("7", "enviada", "PAGO", "100.00", datetime(2027, 1, 1, 2, 59)),
+        ("8", "enviada", "PAGO", "200.00", datetime(2027, 1, 1, 3)),
+        ("9", "simulada", None, "900.00", datetime(2026, 12, 8)),
+    ]
+    async with http.test_sessions() as db:
+        for number, status, bank, amount, when in cases:
+            record_id = str(uuid4())
+            db.add(C6Proposal(
+                id=record_id, user_id=actor.id, account_key=account, input_key=record_id, status=status,
+                offers=[], proposal_number=number, covenant_group="INSS", operation_type="NOVA",
+                expires_at=when, created_at=when,
+            ))
+            db.add(C6ProposalTracking(proposal_id=record_id, bank_situation=bank,
+                                      released_amount=Decimal(amount) if amount else None))
+        await db.commit()
+
+    monthly = (await http.get("propostas/resumo", params={"mes": "2026-12"})).json()
+    assert monthly == {
+        "total": {"quantidade": 6, "com_valor": 5, "valor_total": "2900.00"},
+        "pendentes": {"quantidade": 1, "com_valor": 1, "valor_total": "550.25"},
+        "recusadas": {"quantidade": 2, "com_valor": 1, "valor_total": "349.65"},
+        "pagas": {"quantidade": 2, "com_valor": 2, "valor_total": "1600.10"},
+    }
+    rows = (await http.post("propostas/buscar", json={"mes": "2026-12", "filtro": "pagas"})).json()
+    assert {row["numero"] for row in rows} == {"1", "7"}
+    assert (await http.get("propostas/resumo")).json()["pagas"]["quantidade"] == 4
+    assert (await http.get("propostas/resumo", params={"mes": "2026-14"})).status_code == 422
+    actor.id += 1
+    assert (await http.get("propostas/resumo", params={"mes": "2026-12"})).json()["total"]["quantidade"] == 0

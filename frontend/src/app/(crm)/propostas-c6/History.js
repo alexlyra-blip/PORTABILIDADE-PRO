@@ -8,9 +8,10 @@ import ProposalNumber from "./ProposalNumber";
 const endpoint = "/c6/propostas";
 const pageSize = 10;
 
-function historyCriteria(term, page, filter) {
+function historyCriteria(term, page, filter, month) {
   return {
     busca: term, offset: page * pageSize, limite: pageSize + 1,
+    ...(month ? { mes: month } : {}),
     ...(filter.startsWith("banco:") ? { situacao_banco: filter.slice(6) } : { filtro: filter }),
   };
 }
@@ -141,10 +142,56 @@ function Details({ record, onClose, onUpdate }) {
   );
 }
 
+const summaryCards = [
+  ["total", "Total de propostas", "todos", "text-slate-800 dark:text-slate-100"],
+  ["pendentes", "Pendentes", "pendentes", "text-amber-800 dark:text-amber-300"],
+  ["recusadas", "Reprovadas ou recusadas", "recusadas", "text-red-800 dark:text-red-300"],
+  ["pagas", "Pagas", "pagas", "text-emerald-800 dark:text-emerald-300"],
+];
+
+function ProposalSummary({ summary, error, filter, onFilter }) {
+  if (error) return <p role="status" className="text-sm text-slate-600 dark:text-slate-400">Resumo indisponível no momento.</p>;
+
+  const missingAmounts = summary ? summary.total.quantidade - summary.total.com_valor : 0;
+  return (
+    <section aria-label="Resumo do período" className="space-y-2">
+      <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
+        {summaryCards.map(([key, label, value, color]) => {
+          const entry = summary?.[key];
+          return (
+            <button key={key} type="button" aria-pressed={filter === value} onClick={() => onFilter(value)}
+              className={`min-w-0 space-y-1 rounded-xl border p-3 text-left transition-colors hover:border-blue-400 ${filter === value ? "border-blue-500 bg-blue-50 dark:bg-blue-950/40" : "border-slate-200 dark:border-slate-700"}`}>
+              <span className={`block text-sm font-semibold ${color}`}>{label}</span>
+              <span className="block text-2xl font-bold tabular-nums">{entry?.quantidade.toLocaleString("pt-BR") ?? "—"}</span>
+              <span className="block text-sm font-medium tabular-nums">
+                {entry && (!entry.quantidade || entry.com_valor) ? money.format(entry.valor_total) : "—"}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+      <p className="text-xs text-slate-600 dark:text-slate-400">
+        Valores líquidos das propostas registradas no período, conforme a última situação consultada.
+      </p>
+      {missingAmounts > 0 && (
+        <p role="status" className="text-xs text-slate-600 dark:text-slate-400">
+          {missingAmounts === 1
+            ? "1 proposta ainda não tem valor disponível e foi incluída apenas na quantidade."
+            : `${missingAmounts.toLocaleString("pt-BR")} propostas ainda não têm valor disponível e foram incluídas apenas na quantidade.`}
+        </p>
+      )}
+    </section>
+  );
+}
+
 export default function C6History() {
   const [input, setInput] = useState("");
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState("todos");
+  const [month, setMonth] = useState("");
+  const [summary, setSummary] = useState(null);
+  const [summaryError, setSummaryError] = useState(false);
+  const summaryRequestId = useRef(0);
   const [bankStatuses, setBankStatuses] = useState([]);
   const [page, setPage] = useState(0);
   const [records, setRecords] = useState([]);
@@ -166,7 +213,18 @@ export default function C6History() {
     }));
   }
 
-  async function refresh(rows, request = requestId.current, criteria = historyCriteria(search, page, filter)) {
+  async function refreshSummary(period, request) {
+    const summaryRequest = ++summaryRequestId.current;
+    setSummaryError(false);
+    try {
+      const result = await api.get(`${endpoint}/resumo${period ? `?mes=${encodeURIComponent(period)}` : ""}`);
+      if (request === requestId.current && summaryRequest === summaryRequestId.current) setSummary(result);
+    } catch {
+      if (request === requestId.current && summaryRequest === summaryRequestId.current) setSummaryError(true);
+    }
+  }
+
+  async function refresh(rows, request = requestId.current, criteria = historyCriteria(search, page, filter, month)) {
     const ids = rows.filter((record) => record.numero).map((record) => record.id);
     if (!ids.length) return;
     setRefreshing(true);
@@ -175,6 +233,7 @@ export default function C6History() {
       const result = await api.post(`${endpoint}/atualizar-status`, { ids });
       if (request !== requestId.current) return;
       updateRecords(result.propostas);
+      void refreshSummary(criteria.mes, request);
       const statuses = result.propostas.flatMap(({ situacao_banco }) => situacao_banco ? [situacao_banco] : []);
       if (statuses.length) {
         setBankStatuses((current) => [...new Set([...current, ...statuses])].sort((a, b) => a.localeCompare(b, "pt-BR")));
@@ -193,7 +252,7 @@ export default function C6History() {
     }
   }
 
-  async function load(term, index, activeFilter = filter) {
+  async function load(term, index, activeFilter = filter, period = month) {
     const request = ++requestId.current;
     setLoading(true);
     setRefreshing(false);
@@ -202,9 +261,12 @@ export default function C6History() {
     setNotice("");
     setSearch(term);
     setFilter(activeFilter);
+    setMonth(period);
+    if (period !== month) setSummary(null);
     setPage(index);
+    void refreshSummary(period, request);
     try {
-      const criteria = historyCriteria(term, index, activeFilter);
+      const criteria = historyCriteria(term, index, activeFilter, period);
       let result = await api.post(`${endpoint}/buscar`, criteria);
       const shouldIndex = index === 0 && (/\p{L}/u.test(term) || /^[0-9.\- ]+$/.test(term) && term.replace(/\D/g, "").length === 11);
       let missed = 0;
@@ -249,7 +311,7 @@ export default function C6History() {
 
   useEffect(() => {
     let active = true;
-    void load("", 0, "todos");
+    void load("", 0, "todos", "");
     api.get(`${endpoint}/situacoes`).then((statuses) => {
       if (active) setBankStatuses((current) => [...new Set([...current, ...statuses])].sort((a, b) => a.localeCompare(b, "pt-BR")));
     }).catch(() => {});
@@ -258,6 +320,20 @@ export default function C6History() {
 
   return (
     <section className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 dark:border-white/10 dark:bg-slate-900">
+      <div className="flex flex-wrap items-end gap-2">
+        <label className="text-sm font-semibold">Mês de registro da proposta
+          <input type="month" value={month} min="2000-01" max="2199-12"
+            onChange={(event) => {
+              const period = event.target.value;
+              if (!period || event.target.validity.valid) void load(search, 0, filter, period);
+            }}
+            className="mt-1 block rounded-lg border border-slate-300 bg-transparent px-3 py-2 dark:border-slate-700" />
+        </label>
+        <button className={secondary} type="button" aria-pressed={!month} onClick={() => void load(search, 0, filter, "")}>
+          Todo o período
+        </button>
+      </div>
+      <ProposalSummary summary={summary} error={summaryError} filter={filter} onFilter={(value) => void load(search, 0, value)} />
       <form className="flex flex-wrap items-end gap-2" onSubmit={(event) => { event.preventDefault(); void load(input.trim(), 0); }}>
         <label className="min-w-52 flex-1 text-sm font-semibold">Número da proposta, CPF ou nome
           <input className="mt-1 block w-full rounded-lg border border-slate-300 bg-transparent px-3 py-2 dark:border-slate-700"
@@ -269,6 +345,7 @@ export default function C6History() {
             <option value="todos">Todas as situações</option>
             <option value="recusadas">Recusadas</option>
             <option value="pendentes">Pendentes</option>
+            <option value="pagas">Pagas</option>
             {!!bankStatuses.length && (
               <optgroup label="Situações retornadas pelo C6">
                 {bankStatuses.map((status) => <option key={status} value={`banco:${status}`}>{status}</option>)}
@@ -284,7 +361,7 @@ export default function C6History() {
       {(loading || refreshing) && <p role="status">{indexing ? "Conferindo propostas antigas no C6 para localizar o cliente…" : refreshing ? "Atualizando status no C6…" : "Carregando histórico…"}</p>}
       {error && <p role="alert" className="text-red-700 dark:text-red-300">{error}</p>}
       {notice && <p role="status">{notice}</p>}
-      {!loading && !error && !records.length && <p>{search || filter !== "todos" ? "Nenhuma proposta encontrada." : "Nenhum envio registrado."}</p>}
+      {!loading && !error && !records.length && <p>{search || filter !== "todos" || month ? "Nenhuma proposta encontrada." : "Nenhum envio registrado."}</p>}
       {!loading && records.map((record) => (
         <article key={record.id} className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-300 p-4 dark:border-slate-700">
           <div>
@@ -294,6 +371,7 @@ export default function C6History() {
             </div>
             <p className="text-sm">{agreementLabel(record.convenio)} · {dateLabel(record.criada_em)}{record.cpf ? ` · CPF ${record.cpf}` : record.cpf_final ? ` · CPF final ${record.cpf_final}` : ""}</p>
             <p className="font-semibold">{record.situacao_banco || localStatuses[record.status]}</p>
+            {record.valor_liquido != null && <p className="text-sm">Valor líquido {money.format(record.valor_liquido)}</p>}
             {record.situacao_banco && record.atividade_banco && <p className="text-sm">{record.atividade_banco}</p>}
             {record.consultada_em && <p className="text-xs text-slate-600 dark:text-slate-400">Consultada no C6 em {new Date(record.consultada_em).toLocaleString("pt-BR")}</p>}
           </div>
@@ -307,7 +385,7 @@ export default function C6History() {
           <button className={secondary} disabled={loading || !hasMore} onClick={() => void load(search, page + 1)}>Próxima</button>
         </div>
       )}
-      {selected && <Details key={selected.id} record={selected} onClose={() => setSelected(null)} onUpdate={(record) => updateRecords([record])} />}
+      {selected && <Details key={selected.id} record={selected} onClose={() => setSelected(null)} onUpdate={(record) => { updateRecords([record]); void refreshSummary(month, requestId.current); }} />}
     </section>
   );
 }

@@ -143,12 +143,16 @@ async def startup_event():
         async with engine.begin() as connection:
             await connection.run_sync(C6Proposal.__table__.create, checkfirst=True)
             await connection.run_sync(C6ProposalTracking.__table__.create, checkfirst=True)
+            columns_to_add = {"cpf_encrypted": "TEXT", "released_amount": "NUMERIC(15, 2)"}
             if connection.dialect.name == "postgresql":
-                await connection.execute(text("ALTER TABLE c6_proposal_tracking ADD COLUMN IF NOT EXISTS cpf_encrypted TEXT"))
+                for column, kind in columns_to_add.items():
+                    await connection.execute(text(f"ALTER TABLE c6_proposal_tracking ADD COLUMN IF NOT EXISTS {column} {kind}"))
             else:
                 columns = await connection.run_sync(lambda conn: inspect(conn).get_columns("c6_proposal_tracking"))
-                if not any(column["name"] == "cpf_encrypted" for column in columns):
-                    await connection.execute(text("ALTER TABLE c6_proposal_tracking ADD COLUMN cpf_encrypted TEXT"))
+                existing = {column["name"] for column in columns}
+                for column, kind in columns_to_add.items():
+                    if column not in existing:
+                        await connection.execute(text(f"ALTER TABLE c6_proposal_tracking ADD COLUMN {column} {kind}"))
     except Exception as e:
         print(f"[WARN] Could not check/create c6_proposals table at startup: {e}")
     
