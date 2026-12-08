@@ -251,14 +251,15 @@ async def test_terms_and_contact_validation(client):
 async def test_cep_lookup(client, monkeypatch):
     http, _, _, _ = client
 
-    async def lookup(self, url):
+    def lookup(request):
         payload = (
             {"logradouro": "Praça da Sé", "bairro": "Sé", "localidade": "São Paulo", "uf": "SP"}
-            if url.endswith("/01001000/json/") else {"erro": True}
+            if request.url.path == "/ws/01001000/json/" else {"erro": True}
         )
-        return httpx.Response(200, json=payload, request=httpx.Request("GET", url))
+        return httpx.Response(200, json=payload)
 
-    monkeypatch.setattr(httpx.AsyncClient, "get", lookup)
+    client_class = httpx.AsyncClient
+    monkeypatch.setattr(c6.httpx, "AsyncClient", lambda **kwargs: client_class(transport=httpx.MockTransport(lookup), **kwargs))
     valid = await http.request("GET", "propostas/cep/01001000")
     assert valid.json() == {
         "street": "Praça da Sé", "neighborhood": "Sé", "city": "São Paulo", "federation_unit": "SP",
