@@ -139,6 +139,7 @@ async def test_proposal_full_flow_and_duplicate_protection(client):
     assert sent["credit_condition"]["covenant_code"] == "000014"
     assert sent["credit_condition"]["installment_amount"] == 45
     assert sent["origin"]["promoter_code"] == "000037"
+    assert sent["client"]["spouses_name"] == ""
     assert (await http.post("propostas/enviar", json=request)).json()["numero"] == "90000055"
 
     new_preview = (await http.post("propostas/simular", json=proposal)).json()
@@ -437,3 +438,23 @@ async def test_agency_check_digit_is_required_before_sending(client):
     assert response.status_code == 422
     assert any("payment.agency_digit" in message for message in response.json()["detail"])
     assert calls == []
+
+
+@pytest.mark.asyncio
+async def test_c6_married_customer_requires_spouse_and_submits_name(client):
+    http, calls, _, _ = client
+    data = sample()
+    data["client"]["marital_status"] = "Casado"
+    data["client"]["spouses_name"] = " "
+    invalid = await http.post("propostas/simular", json=data)
+    assert invalid.status_code == 422
+    assert any("nome do cônjuge" in error for error in invalid.json()["detail"])
+    assert calls == []
+
+    data["client"]["spouses_name"] = "Nome Fictício"
+    preview = (await http.post("propostas/simular", json=data)).json()
+    response = await http.post("propostas/enviar", json={
+        "preview_id": preview["id"], "offer_index": 0, "proposal": data,
+    })
+    assert response.json()["status"] == "enviada"
+    assert calls[-1][3]["json"]["client"]["spouses_name"] == "Nome Fictício"

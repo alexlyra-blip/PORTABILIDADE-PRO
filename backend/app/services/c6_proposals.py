@@ -5,7 +5,7 @@ from datetime import date
 from typing import Annotated, Literal
 
 import httpx
-from pydantic import AfterValidator, BaseModel, ConfigDict, EmailStr, Field, StringConstraints, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, EmailStr, Field, StringConstraints, field_validator, model_validator
 
 from app.services.c6_bank_service import C6BankError, C6BankService
 
@@ -109,6 +109,11 @@ class Customer(Input):
     professional_data: Employment
     legal_representative: Representative | None = None
 
+    @field_validator("spouses_name", mode="before")
+    @classmethod
+    def blank_spouse_name(cls, value):
+        return None if isinstance(value, str) and not value.strip() else value
+
     @model_validator(mode="after")
     def check_customer(self):
         if not self.birth_date <= self.issuance_date <= date.today() or self.birth_date >= date.today():
@@ -181,6 +186,8 @@ class Proposal(Input):
     def inclusion_payload(self, promoter_code: str, offer: dict) -> dict:
         client = self.client.model_dump(mode="json", exclude_none=True)
         client["tax_identifier"] = C6BankService.formatar_cpf(self.client.tax_identifier)
+        # The inclusion endpoint requires the key even when there is no spouse name.
+        client["spouses_name"] = self.client.spouses_name or ""
         client.setdefault("bank_data", self.payment.model_dump())
         return {
             "operation_type": self.operation_type,

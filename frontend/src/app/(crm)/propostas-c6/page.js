@@ -145,7 +145,6 @@ export default function C6ProposalsPage() {
     return true;
   }).map(([title, fields]) => [title, fields.filter(([path, , type]) => {
     if (type === "benefit" || path.startsWith("client.benefit_data.")) return isInss;
-    if (type === "spouse") return values["client.marital_status"] === "Casado";
     if (type === "founder") return values.covenant_group === "SIAPE_PENSIONISTA";
     if (type === "contracts") return values.operation_type === "REFINANCIAMENTO";
     return true;
@@ -266,7 +265,9 @@ export default function C6ProposalsPage() {
                     const displayValue = type === "phone" || type === "cep" ? formatContactField(storedValue) : storedValue;
                     const props = {
                       className: control, value: displayValue,
-                      required: !["optional", "optional-date"].includes(type),
+                      required: type === "spouse"
+                        ? values["client.marital_status"] === "Casado"
+                        : !["optional", "optional-date"].includes(type),
                       onChange: (event) => {
                         const value = event.target.value;
                         if (digits) change(path, onlyDigits(value).slice(0, digits));
@@ -296,7 +297,7 @@ export default function C6ProposalsPage() {
                             ref={type === "cpf" ? cpfInput : undefined}
                             inputMode={digits || type === "currency" || type === "cpf" ? "numeric" : type === "money" ? "decimal" : undefined}
                             pattern={type === "email" ? emailPattern : type === "phone" ? "9[0-9]{4}-[0-9]{4}" : type === "cep" ? "[0-9]{5}-[0-9]{3}" : digits ? `[0-9]{${digits}}` : undefined}
-                            placeholder={({ ddd: "Ex. 81", phone: "XXXXX-XXXX", cep: "XXXXX-XXX", currency: "R$ 0,00" })[type]}
+                            placeholder={({ ddd: "Ex. 81", phone: "XXXXX-XXXX", cep: "XXXXX-XXX", currency: "R$ 0,00", spouse: "Deixe em branco se não tiver cônjuge" })[type]}
                             aria-invalid={(type === "email" && emailInvalid) || (type === "cpf" && cpfInvalid) || undefined}
                             aria-describedby={type === "email" && emailInvalid ? "c6-email-error" : type === "cep" ? "c6-cep-status" : type === "cpf" && cpfInvalid ? "c6-cpf-error" : undefined}
                             onBlur={type === "email" ? () => setEmailVisited(true) : type === "cpf" ? (event) => {
