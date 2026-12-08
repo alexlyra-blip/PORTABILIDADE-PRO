@@ -124,7 +124,7 @@ export default function Sidebar() {
         { name: "Consulta CPF", href: "/consultas/cpf", icon: <Icons.Search />, roles: ['admin', 'promotora', 'corretor', 'vendedor'] },
     { name: "CLT Multibancos", href: "/clt", icon: <Icons.Briefcase />, roles: ['admin', 'promotora', 'corretor', 'vendedor'] },
     { name: "Credenciais Bancárias", href: "/credenciais-bancarias", icon: <Icons.Key />, roles: ['admin', 'promotora', 'corretor', 'vendedor'] },
-    { name: "Propostas C6", href: "/propostas-c6", icon: <Icons.Key />, roles: ["admin", "promotora", "corretor", "vendedor"] },
+    { name: "Digitação Propostas", href: "/propostas-c6", icon: <Icons.Keyboard />, roles: ["admin", "promotora", "corretor", "vendedor"] },
     { name: "Simulações", href: "/dashboard", icon: <Icons.LayoutDashboard />, roles: ['admin', 'promotora', 'corretor', 'vendedor'] },
     { name: "Meus Contratos", href: "/meus-contratos", icon: <Icons.FileText />, roles: ['admin', 'promotora', 'corretor', 'vendedor'] },
     { name: "Bancos e Regras", href: "/bancos", icon: <Icons.Landmark />, roles: ['admin', 'promotora', 'corretor', 'vendedor'] },

@@ -162,7 +162,7 @@ export default function C6ProposalsPage() {
   const pending = rows.filter((row) => row.ofertas && row.selected !== null && row.checked && !row.result);
   return (
     <div className="mx-auto max-w-[1300px] space-y-5 pb-12">
-      <PageHeader title="Propostas" highlight="C6 Bank" subtitle="Consignado INSS e SIAPE" />
+      <PageHeader title="Digitação" highlight="Propostas" subtitle="C6 Bank · Consignado INSS e SIAPE" />
       {availability === null && <p role="status">Verificando credencial C6…</p>}
       {availability === false && <Link className={secondary} href="/credenciais-bancarias">Configurar credencial C6</Link>}
       {availability?.ativo && !availability.promotora_configurada && (
