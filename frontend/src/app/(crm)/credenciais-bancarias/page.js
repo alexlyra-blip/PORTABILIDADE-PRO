@@ -36,9 +36,9 @@ const PROVIDERS = [
   {
     id: "C6",
     name: "C6 Bank",
-    subtitle: "Credito do Trabalhador e Refin INSS",
+    subtitle: "Autorização CLT e consignado INSS / SIAPE",
     description:
-      "Conecte suas credenciais do C6 Bank para consultar Credito do Trabalhador e simulacoes de Refinanciamento INSS.",
+      "Use sua credencial para gerar autorizações CLT, simular refinanciamento e digitar propostas de consignado pelo Portabilidade PRO.",
     accent: "from-slate-900 via-slate-800 to-amber-500",
     extraField: {
       key: "promoter_code",

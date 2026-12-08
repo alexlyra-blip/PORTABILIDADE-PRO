@@ -137,6 +137,13 @@ async def startup_event():
             )
     except Exception as e:
         print(f"[WARN] Could not check/create system_settings table at startup: {e}")
+
+    try:
+        from app.models.sqlalchemy_models import C6Proposal
+        async with engine.begin() as connection:
+            await connection.run_sync(C6Proposal.__table__.create, checkfirst=True)
+    except Exception as e:
+        print(f"[WARN] Could not check/create c6_proposals table at startup: {e}")
     
     # Migracao SQLite Local para nova coluna (mantido pois eh local e nao trava)
     try:
@@ -219,6 +226,7 @@ from app.routers import bank_credentials
 from app.routers import consultas
 from app.routers import presenca_clt
 from app.routers import clt
+from app.routers import c6
 app.include_router(
     bank_credentials.router,
     prefix="/api/bank-credentials",
@@ -229,6 +237,7 @@ app.include_router(consultas.internal_router, prefix="/api", tags=["Internal Con
 app.include_router(presenca_clt.router, prefix="/api", tags=["Presença CLT"])
 app.include_router(presenca_clt.internal_router, prefix="/api", tags=["Internal Presença CLT"])
 app.include_router(clt.router, prefix="/api", tags=["CLT Multibancos"])
+app.include_router(c6.router, prefix="/api", tags=["C6 Bank"])
 app.include_router(clt.internal_router, prefix="/api", tags=["Internal CLT Multibancos"])
 
 @app.get("/health")
