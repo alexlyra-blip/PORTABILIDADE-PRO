@@ -394,9 +394,7 @@ def history_category():
     def normalized(column):
         value = func.coalesce(column, "")
         # Explicit accent folding also works on SQLite, whose lower() is ASCII-only.
-        for char, replacement in (("Á", "a"), ("á", "a"), ("Ã", "a"), ("ã", "a"),
-                                  ("Ç", "c"), ("ç", "c"), ("É", "e"), ("é", "e"),
-                                  ("Í", "i"), ("í", "i"), ("Ó", "o"), ("ó", "o")):
+        for char, replacement in (("Á", "a"), ("á", "a"), ("Ã", "a"), ("ã", "a")):
             value = func.replace(value, char, replacement)
         return func.lower(func.trim(func.replace(value, "_", " ")))
 
