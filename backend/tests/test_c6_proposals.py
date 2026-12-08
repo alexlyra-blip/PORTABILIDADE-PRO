@@ -595,3 +595,52 @@ async def test_history_formalization_fallback_does_not_override_bank_status(clie
     assert summary["aguardando_formalizacao"] == {"quantidade": 3, "com_valor": 3, "valor_total": "300.00"}
     assert summary["pendentes"]["quantidade"] == 5
     assert summary["total"]["quantidade"] == 8
+
+
+@pytest.mark.asyncio
+async def test_history_c6_pen_and_abbreviated_formalization_activity(client):
+    http, _, actor, credential = client
+    account = c6.account_key(C6ProposalService(credential))
+    # Real response format reported in production, with synthetic proposal data.
+    cases = [
+        ("1", "PEN", "AGUARDA FORM DIG WEB", "NÃO INICIADO", "5000.00"),
+        ("2", "PEN", "AGUARDA FORM DIG WEB", None, "100.00"),
+        ("3", "PEN", "AGUARDA PAGAMENTO", "Concluída", "200.00"),
+        ("4", " PEN ", None, None, "300.00"),
+        ("5", "PAGA", "AGUARDA FORM DIG WEB", "NÃO INICIADO", "400.00"),
+        ("6", "Proposta reprovada", "AGUARDA FORM DIG WEB", "NÃO INICIADO", None),
+        ("7", "PEN", None, "NÃO INICIADO", "500.00"),
+        ("8", "Aguarda pagamento", "AGUARDA FORM DIG WEB", "NÃO INICIADO", "600.00"),
+    ]
+    when = datetime(2026, 12, 8, 22)
+    async with http.test_sessions() as db:
+        for number, bank, activity, formalization, amount in cases:
+            record_id = str(uuid4())
+            db.add(C6Proposal(
+                id=record_id, user_id=actor.id, account_key=account, input_key=record_id, status="enviada",
+                offers=[], proposal_number=number, covenant_group="INSS", operation_type="NOVA",
+                expires_at=when, created_at=when,
+            ))
+            db.add(C6ProposalTracking(proposal_id=record_id, bank_situation=bank,
+                                      bank_activity=activity, formalization_status=formalization,
+                                      released_amount=Decimal(amount) if amount else None))
+        await db.commit()
+
+    for category, expected in (
+        ("aguardando_formalizacao", {"1", "2", "7"}),
+        ("pendentes", {"1", "2", "3", "4", "7", "8"}),
+        ("pagas", {"5"}),
+        ("recusadas", {"6"}),
+    ):
+        response = await http.post("propostas/buscar", json={"mes": "2026-12", "filtro": category})
+        assert response.status_code == 200
+        assert {row["numero"] for row in response.json()} == expected
+
+    response = await http.get("propostas/resumo", params={"mes": "2026-12"})
+    assert response.status_code == 200
+    summary = response.json()
+    assert summary["total"]["quantidade"] == 8
+    assert summary["pendentes"] == {"quantidade": 6, "com_valor": 6, "valor_total": "6700.00"}
+    assert summary["aguardando_formalizacao"] == {"quantidade": 3, "com_valor": 3, "valor_total": "5600.00"}
+    assert summary["pagas"]["quantidade"] == 1
+    assert summary["recusadas"]["quantidade"] == 1
