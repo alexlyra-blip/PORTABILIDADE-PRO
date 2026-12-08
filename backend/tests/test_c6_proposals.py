@@ -19,12 +19,12 @@ from app.database import get_db
 from app.models.sqlalchemy_models import C6Proposal, C6ProposalTracking
 from app.routers import c6
 from app.routers.deps import get_current_user
-from app.services.c6_proposals import C6ProposalService, Proposal, read_offers
+from app.services.c6_proposals import C6ProposalService, Proposal, proposal_validation_error, read_offers
 
 
 def sample():
     account = {
-        "bank_code": "033", "agency_number": "0001", "account_type": "ContaCorrenteIndividual",
+        "bank_code": "033", "agency_number": "0001", "agency_digit": "0", "account_type": "ContaCorrenteIndividual",
         "account_number": "000123", "account_digit": "0",
     }
     return {
@@ -402,3 +402,38 @@ async def test_c6_returns_validation_and_keeps_unconfirmed_submissions(client, m
     assert result.json()["referencia"] == preview["id"]
     assert "Confira o histórico" in result.json()["aviso"]
     assert (await http.post("propostas/enviar", json=request)).json()["status"] == "em_verificacao"
+
+
+@pytest.mark.asyncio
+async def test_c6_proposal_rejection_exposes_bank_reason_without_echoing_customer_data(client, monkeypatch):
+    http, _, _, _ = client
+    proposal = sample()
+    preview = (await http.post("propostas/simular", json=proposal)).json()
+
+    async def refused(self, submitted, offer):
+        response = httpx.Response(400, json={
+            "errors": {"origin.typist_code": ["Código do digitador não habilitado para o correspondente."]},
+            "details": [{"field": "client.tax_identifier", "message": f"Confira {submitted.client.tax_identifier}"}],
+            "codigo": "VALIDATION_ERROR",
+        })
+        raise proposal_validation_error(response, submitted.inclusion_payload("000037", offer))
+
+    monkeypatch.setattr(C6ProposalService, "submit", refused)
+    result = await http.post("propostas/enviar", json={"preview_id": preview["id"], "offer_index": 0, "proposal": proposal})
+    assert result.status_code == 422
+    detail = result.json()["detail"]
+    assert "origin.typist_code: Código do digitador não habilitado" in detail
+    assert "VALIDATION_ERROR" in detail
+    assert proposal["client"]["tax_identifier"] not in detail
+    assert "Confira [oculto]" in detail
+
+
+@pytest.mark.asyncio
+async def test_agency_check_digit_is_required_before_sending(client):
+    http, calls, _, _ = client
+    proposal = sample()
+    del proposal["payment"]["agency_digit"]
+    response = await http.post("propostas/simular", json=proposal)
+    assert response.status_code == 422
+    assert any("payment.agency_digit" in message for message in response.json()["detail"])
+    assert calls == []

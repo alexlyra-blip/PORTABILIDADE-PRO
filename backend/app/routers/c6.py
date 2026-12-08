@@ -33,7 +33,7 @@ from app.routers.deps import get_current_user
 from app.services.bank_credentials_crypto import bank_lookup_digest
 from app.services.bank_credentials_service import BankCredentialsService
 from app.services.c6_bank_service import C6BankError
-from app.services.c6_proposals import Agreement, CPF, C6ProposalService, INSS_TERMS, SIAPE_TERMS, Input, Proposal, Text
+from app.services.c6_proposals import Agreement, CPF, C6ProposalService, C6ProposalValidationError, INSS_TERMS, SIAPE_TERMS, Input, Proposal, Text
 
 class C6Route(APIRoute):
     def get_route_handler(self):
@@ -286,6 +286,10 @@ async def submit(data: Submission, service=Depends(c6_service), db=Depends(get_d
                 message, status_code = "O C6 recusou a permissão para incluir propostas.", 502
             elif code in (400, 422):
                 message, status_code = "O C6 recusou os dados da proposta.", 422
+                if isinstance(exc, C6ProposalValidationError) and exc.reasons:
+                    message += " Motivo informado pelo C6: " + " · ".join(exc.reasons)
+                else:
+                    message += " O banco não informou o campo ou o motivo específico."
             elif code == 429:
                 message, status_code = "O C6 limitou temporariamente os envios.", 503
             else:
@@ -692,6 +696,7 @@ async def spreadsheet_template(service=Depends(c6_service)):
         "INSS: preencha a espécie, o UF, a forma de recebimento e os campos client.bank_data.",
         "INSS com benefício em conta: os dados de liberação são preenchidos a partir da conta do benefício.",
         "SIAPE pensionista: preencha a matrícula do instituidor em client.professional_data.founder_enrollment.",
+        "Preencha o dígito da agência nas contas informadas, conforme o cadastro bancário.",
         "Consulte os demais códigos no painel Importar planilha do Portabilidade PRO.",
     ):
         guide.append([line])

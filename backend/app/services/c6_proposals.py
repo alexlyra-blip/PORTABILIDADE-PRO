@@ -1,5 +1,6 @@
 """Contrato do consignado C6 Marketplace, compartilhado pela digitação manual e em lote."""
 
+import re
 from datetime import date
 from typing import Annotated, Literal
 
@@ -38,7 +39,7 @@ class Input(BaseModel):
 class Account(Input):
     bank_code: Annotated[str, StringConstraints(pattern=r"^[0-9]{3}$")]
     agency_number: Annotated[str, StringConstraints(pattern=r"^[0-9]{1,10}$")]
-    agency_digit: Annotated[str, StringConstraints(pattern=r"^[0-9Xx]?$")] = ""
+    agency_digit: Annotated[str, StringConstraints(pattern=r"^[0-9Xx]$")]
     account_type: Literal[
         "ContaCorrenteIndividual", "ContaPoupancaIndividual", "ContaSalario",
         "ContaCorrenteConjunta", "ContaPoupancaConjunta", "ContaInvestimento",
@@ -226,12 +227,89 @@ def read_offers(data: dict | list) -> list[dict]:
     return [{"description": covenant.get("description") or covenant["code"], "credit_condition": credit}]
 
 
+class C6ProposalValidationError(C6BankError):
+    def __init__(self, status_code: int, code: str | None, reasons: list[str]):
+        super().__init__("O C6 recusou os dados da proposta.", status_code=status_code, code=code)
+        self.reasons = reasons
+
+
+def proposal_validation_error(response: httpx.Response, payload: dict) -> C6ProposalValidationError:
+    try:
+        data = response.json()
+    except ValueError:
+        data = response.text if response.headers.get("content-type", "").startswith("text/plain") else None
+
+    def sensitive_values(obj):
+        if isinstance(obj, dict):
+            for key, value in obj.items():
+                if key in {"credit_condition", "formalization_subtype", "operation_type", "simulation_type"}:
+                    continue
+                if isinstance(value, (dict, list)):
+                    yield from sensitive_values(value)
+                elif isinstance(value, str) and len(value) >= 5:
+                    yield value
+        elif isinstance(obj, list):
+            for entry in obj:
+                if isinstance(entry, str) and len(entry) >= 5:
+                    yield entry
+                elif isinstance(entry, (dict, list)):
+                    yield from sensitive_values(entry)
+
+    values = sorted(set(sensitive_values(payload)), key=len, reverse=True)
+
+    def safe_message(message: str) -> str:
+        message = " ".join(message.split())
+        if not message or message.startswith(("<", "{", "[")):
+            return ""
+        for value in values:
+            message = re.sub(re.escape(value), "[oculto]", message, flags=re.IGNORECASE)
+        message = re.sub(r"[^\s@]+@[^\s@]+\.[^\s@]+", "[oculto]", message)
+        message = re.sub(r"(?<!\w)(?:[0-9][. /()+-]?){6,}[0-9](?!\w)", "[oculto]", message)
+        message = re.sub(r"\b[A-Za-z0-9_-]{35,}\b", "[oculto]", message)
+        return message[:240]
+
+    def read_details(node, depth=0, field=None):
+        if depth > 4:
+            return
+        if isinstance(node, str):
+            clean = safe_message(node)
+            if clean:
+                yield f"{field}: {clean}" if field else clean
+        elif isinstance(node, list):
+            for item in node[:8]:
+                yield from read_details(item, depth + 1, field)
+        elif isinstance(node, dict):
+            path = node.get("field") or node.get("property") or node.get("path") or node.get("campo")
+            if isinstance(path, str) and re.fullmatch(r"[a-zA-Z_.\[\]0-9]{1,80}", path) and re.search("[a-zA-Z]", path):
+                field = path
+            for key in ("errors", "erros", "violations", "fieldErrors", "details", "detail", "error", "message",
+                        "mensagens", "mensagem", "error_description", "defaultMessage", "reason", "description", "msg", "title"):
+                if key in node:
+                    value = node[key]
+                    if key in ("errors", "erros", "fieldErrors") and isinstance(value, dict) and not {
+                        "field", "campo", "path", "message", "mensagem", "defaultMessage"
+                    }.intersection(value):
+                        for error_field, entry in list(value.items())[:8]:
+                            if re.fullmatch(r"[a-zA-Z_.\[\]0-9]{1,80}", error_field):
+                                yield from read_details(entry, depth + 1, error_field)
+                    else:
+                        yield from read_details(value, depth + 1, field)
+
+    code = C6BankService._extrair_erro(response)["code"] if response.content else None
+    if not code and isinstance(data, dict) and isinstance(data.get("codigo"), (str, int)):
+        code = str(data["codigo"])
+    reasons = list(dict.fromkeys(read_details(data)))[:3]
+    return C6ProposalValidationError(response.status_code, code, reasons)
+
+
 class C6ProposalService(C6BankService):
     async def request(self, method: str, path: str, media_type: str, **kwargs):
         headers = await self._headers(f"application/vnd.{media_type}+json")
         async with httpx.AsyncClient(timeout=self.timeout) as client:
             response = await client.request(method, f"{self.base_url}/marketplace/{path}", headers=headers, **kwargs)
         if not response.is_success:
+            if method == "POST" and path == "proposal" and response.status_code in (400, 422):
+                raise proposal_validation_error(response, kwargs.get("json") or {})
             self._raise_response_error(response, "Operação C6")
         return response.json()
 

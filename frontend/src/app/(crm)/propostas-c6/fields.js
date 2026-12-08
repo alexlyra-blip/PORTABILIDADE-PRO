@@ -1,7 +1,7 @@
 const account = [
   ["bank_code", "Código do banco"],
   ["agency_number", "Agência"],
-  ["agency_digit", "Dígito da agência", "optional"],
+  ["agency_digit", "Dígito da agência"],
   ["account_type", "Tipo da conta", [
     ["ContaCorrenteIndividual", "Corrente individual"],
     ["ContaPoupancaIndividual", "Poupança individual"],
