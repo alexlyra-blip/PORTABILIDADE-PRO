@@ -7,6 +7,7 @@ import { api } from "@/utils/api";
 import { inssSpecies } from "@/utils/inssSpecies";
 import { groups, initial, inssTerms, siapeTerms, toProposal, formatContactField, padCustomerCpf, isValidCustomerCpf } from "./fields";
 import C6History from "./History";
+import ProposalNumber from "./ProposalNumber";
 import upags from "./upags.json";
 
 const panel = "rounded-2xl border border-slate-200 bg-white p-5 dark:border-white/10 dark:bg-slate-900";
@@ -15,6 +16,7 @@ const button = "rounded-lg bg-blue-700 px-4 py-2 font-semibold text-white hover:
 const secondary = "rounded-lg border border-slate-300 px-4 py-2 font-semibold dark:border-slate-700 disabled:opacity-50";
 const endpoint = "/c6/propostas";
 const money = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" });
+const rate = new Intl.NumberFormat("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 4 });
 
 const customerCpfField = "client.tax_identifier";
 const cepField = "client.address.zip_code";
@@ -34,7 +36,8 @@ const labels = {
 function SubmissionResult({ result }) {
   return (
     <div role="status" className="mt-3 space-y-1">
-      <p className="font-semibold">{labels[result.status]} {result.numero && `· Nº ${result.numero}`}</p>
+      <p className="font-semibold">{labels[result.status]}</p>
+      {result.numero && <ProposalNumber number={result.numero} />}
       {result.aviso && <p className="text-sm">{result.aviso}</p>}
       {result.referencia && <p className="break-all text-xs">Referência {result.referencia}</p>}
     </div>
@@ -54,12 +57,17 @@ function OfferPicker({ row, onSelect, disabled }) {
           <input type="radio" name={row.id} checked={row.selected === index} onChange={() => onSelect(index)} />
           <span>
             <strong>{description} · {credit.covenant_code}</strong>
+            {credit.monthly_customer_rate != null && (
+              <strong className="block text-blue-800 dark:text-blue-300">
+                Taxa CL a.m. {rate.format(credit.monthly_customer_rate)}%
+              </strong>
+            )}
             <span className="block text-sm">
               {credit.installment_quantity} × {money.format(credit.installment_amount)} · Liberação {money.format(credit.client_amount)}
-              {" · "}IOF {money.format(credit.iof_amount)} · CET mensal {credit.monthly_effective_total_cost_rate}%
+              {" · "}IOF {money.format(credit.iof_amount)} · CET mensal {rate.format(credit.monthly_effective_total_cost_rate)}%
             </span>
             <span className="block text-sm">
-              Principal {money.format(credit.principal_amount)} · CET anual {credit.annual_effective_total_cost_rate}%
+              Principal {money.format(credit.principal_amount)} · CET anual {rate.format(credit.annual_effective_total_cost_rate)}%
             </span>
             {credit.expenses?.filter((expense) => expense.exempt !== "Sim" && Number(expense.amount) > 0).map((expense, expenseIndex) => (
               <span className="block text-sm" key={expenseIndex}>{expense.description} · {money.format(expense.amount)}</span>

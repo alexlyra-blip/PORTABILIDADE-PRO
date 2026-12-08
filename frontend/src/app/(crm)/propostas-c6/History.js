@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "@/utils/api";
 import { agreements } from "./fields";
+import ProposalNumber from "./ProposalNumber";
 
 const endpoint = "/c6/propostas";
 const pageSize = 10;
@@ -245,7 +246,10 @@ export default function C6History() {
       {!loading && records.map((record) => (
         <article key={record.id} className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-300 p-4 dark:border-slate-700">
           <div>
-            <p className="font-bold">{record.numero ? `Nº ${record.numero}` : "Envio sem número"}{record.cliente ? ` · ${record.cliente}` : ""}</p>
+            <div className="mb-1 flex flex-wrap items-center gap-2 font-bold">
+              {record.numero ? <ProposalNumber number={record.numero} /> : <span>Envio sem número</span>}
+              {record.cliente && <span>{record.cliente}</span>}
+            </div>
             <p className="text-sm">{agreementLabel(record.convenio)} · {dateLabel(record.criada_em)}{record.cpf_final ? ` · CPF final ${record.cpf_final}` : ""}</p>
             <p className="font-semibold">{record.situacao_banco || localStatuses[record.status]}</p>
             {record.situacao_banco && record.atividade_banco && <p className="text-sm">{record.atividade_banco}</p>}
