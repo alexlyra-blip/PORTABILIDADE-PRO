@@ -3,6 +3,7 @@
 import { useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { api } from "@/utils/api";
+import FinanceHistoryPagination, { useFinanceHistoryPagination } from "@/components/admin/FinanceHistoryPagination";
 import { openPremiumPaymentReceipt } from "@/components/admin/PremiumPaymentReceipt";
 
 
@@ -316,6 +317,8 @@ export default function PaymentManagementPanel({
       status,
     ]);
 
+
+  const paymentHistory = useFinanceHistoryPagination(filteredPayments);
 
   const refresh = async () => {
     if (onRefresh) {
@@ -1081,11 +1084,10 @@ setTimeout(
 
           <input
             value={search}
-            onChange={(event) =>
-              setSearch(
-                event.target.value
-              )
-            }
+            onChange={(event) => {
+              setSearch(event.target.value);
+              paymentHistory.reset();
+            }}
             placeholder="Buscar cliente, referência ou Order ID..."
             className="w-full rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm outline-none focus:border-blue-400 focus:bg-white focus:ring-4 focus:ring-blue-100 lg:max-w-md"
           />
@@ -1101,9 +1103,10 @@ setTimeout(
                 <button
                   key={value}
                   type="button"
-                  onClick={() =>
-                    setStatus(value)
-                  }
+                  onClick={() => {
+                    setStatus(value);
+                    paymentHistory.reset();
+                  }}
                   className={
                     "rounded-xl px-3.5 py-2 text-xs font-black transition "
                     + (
@@ -1156,7 +1159,7 @@ setTimeout(
 
             <tbody className="divide-y divide-slate-100 bg-white">
 
-              {filteredPayments.map(
+              {paymentHistory.items.map(
                 (payment) => (
 
                   <tr
@@ -1240,7 +1243,7 @@ setTimeout(
               )}
 
 
-              {!filteredPayments.length && (
+              {!paymentHistory.items.length && (
 
                 <tr>
 
@@ -1260,6 +1263,7 @@ setTimeout(
           </table>
 
         </div>
+        <FinanceHistoryPagination label="Paginação da gestão de pagamentos" pagination={paymentHistory.pagination} />
 
       </div>
 
