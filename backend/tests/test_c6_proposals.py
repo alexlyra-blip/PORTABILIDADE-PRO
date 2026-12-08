@@ -605,7 +605,7 @@ async def test_history_c6_pen_and_abbreviated_formalization_activity(client):
     cases = [
         ("1", "PEN", "AGUARDA FORM DIG WEB", "NÃO INICIADO", "5000.00"),
         ("2", "PEN", "AGUARDA FORM DIG WEB", None, "100.00"),
-        ("3", "PEN", "AGUARDA PAGAMENTO", "Concluída", "200.00"),
+        ("3", "PEN", "AGUARDA PAGAMENTO", "NÃO INICIADO", "200.00"),
         ("4", " PEN ", None, None, "300.00"),
         ("5", "PAGA", "AGUARDA FORM DIG WEB", "NÃO INICIADO", "400.00"),
         ("6", "Proposta reprovada", "AGUARDA FORM DIG WEB", "NÃO INICIADO", None),
