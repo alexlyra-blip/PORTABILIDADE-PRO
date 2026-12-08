@@ -11,7 +11,7 @@ from uuid import uuid4
 from zipfile import BadZipFile, ZipFile
 
 import httpx
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Path, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import Response
 from fastapi.routing import APIRoute
@@ -29,7 +29,7 @@ from app.models.sqlalchemy_models import C6Proposal
 from app.routers.deps import get_current_user
 from app.services.bank_credentials_service import BankCredentialsService
 from app.services.c6_bank_service import C6BankError
-from app.services.c6_proposals import Agreement, CPF, C6ProposalService, Input, Proposal, Text
+from app.services.c6_proposals import Agreement, CPF, C6ProposalService, INSS_TERMS, SIAPE_TERMS, Input, Proposal, Text
 
 class C6Route(APIRoute):
     def get_route_handler(self):
@@ -131,6 +131,30 @@ async def authorization_status(data: AuthorizationStatus, service=Depends(c6_ser
         return {"status": result["status"], "observacao": result["observacao"]}
     except (C6BankError, httpx.HTTPError, ValueError) as exc:
         raise bank_error(exc) from exc
+
+
+@router.get("/propostas/cep/{cep}")
+async def address_by_cep(
+    cep: Annotated[str, Path(pattern=r"^[0-9]{8}$")],
+    service=Depends(c6_service),
+):
+    try:
+        async with httpx.AsyncClient(timeout=6.0) as client:
+            response = await client.get(f"https://viacep.com.br/ws/{cep}/json/")
+            response.raise_for_status()
+            data = response.json()
+    except (httpx.HTTPError, ValueError) as exc:
+        raise HTTPException(502, "Consulta de CEP indisponível.") from exc
+    if not isinstance(data, dict):
+        raise HTTPException(502, "Consulta de CEP indisponível.")
+    if str(data.get("erro", "")).lower() == "true":
+        raise HTTPException(404, "CEP não encontrado.")
+    return {
+        "street": data.get("logradouro") or "",
+        "neighborhood": data.get("bairro") or "",
+        "city": data.get("localidade") or "",
+        "federation_unit": data.get("uf") or "",
+    }
 
 
 @router.get("/propostas/orgaos/{agreement}")
@@ -396,6 +420,8 @@ async def spreadsheet_template(service=Depends(c6_service)):
         "operation_type: NOVA (margem livre) ou REFINANCIAMENTO. Separe os contratos com |.",
         "formalization_subtype: DIGITAL_WEB ou PLUS.",
         "simulation_type: POR_VALOR_SOLICITADO ou POR_VALOR_PARCELA. Preencha o valor em amount.",
+        "Prazos INSS: " + ", ".join(map(str, INSS_TERMS)) + " parcelas.",
+        "Prazos SIAPE: " + ", ".join(map(str, SIAPE_TERMS)) + " parcelas.",
         "Sentido de Sim / Nao: use a grafia do banco sem acento.",
         "INSS: preencha a espécie, o UF, a forma de recebimento e os campos client.bank_data.",
         "INSS com benefício em conta: os dados de liberação são preenchidos a partir da conta do benefício.",

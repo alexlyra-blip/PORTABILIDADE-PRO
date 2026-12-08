@@ -31,7 +31,7 @@ export const groups = [
     ["operation_type", "Operação", [["NOVA", "Margem livre"], ["REFINANCIAMENTO", "Refinanciamento"]]],
     ["formalization_subtype", "Formalização", [["DIGITAL_WEB", "Digital Web"], ["PLUS", "Plus"]]],
     ["simulation_type", "Simular por", [["POR_VALOR_SOLICITADO", "Valor solicitado"], ["POR_VALOR_PARCELA", "Valor da parcela"]]],
-    ["installment_quantity", "Prazo em meses", "integer"],
+    ["installment_quantity", "Prazo", "term"],
     ["amount", "Valor informado (R$)", "money"],
     ["refinancing_contracts", "Contratos C6 (separe com |)", "contracts"],
   ]],
@@ -49,13 +49,13 @@ export const groups = [
     ["client.document_federation_unit", "UF de emissão", uf],
     ["client.issuance_date", "Data de emissão", "date"],
     ["client.government_agency_which_has_issued_the_document", "Órgão emissor"],
-    ["client.income_amount", "Renda mensal (R$)", "money"],
+    ["client.income_amount", "Renda mensal", "currency"],
     ["client.email", "E-mail", "email"],
-    ["client.mobile_phone_area_code", "DDD"],
-    ["client.mobile_phone_number", "Celular com 9 dígitos"],
+    ["client.mobile_phone_area_code", "DDD", "ddd"],
+    ["client.mobile_phone_number", "Celular", "phone"],
   ]],
   ["Endereço", [
-    ["client.address.zip_code", "CEP com 8 dígitos"],
+    ["client.address.zip_code", "CEP", "cep"],
     ["client.address.street", "Logradouro"],
     ["client.address.number", "Número"],
     ["client.address.neighborhood", "Bairro"],
@@ -65,7 +65,7 @@ export const groups = [
   ["Benefício ou matrícula", [
     ["client.professional_data.enrollment", "NB / Matrícula"],
     ["client.professional_data.founder_enrollment", "Matrícula do instituidor", "founder"],
-    ["client.professional_data.benefit_type", "Espécie do benefício (2 dígitos)", "benefit"],
+    ["client.professional_data.benefit_type", "Espécie do benefício", "benefit"],
     ["client.benefit_data.federation_unit", "UF do benefício", uf],
     ["client.benefit_data.receive_card_benefit", "Recebe por cartão magnético?", yesNo],
   ]],
@@ -79,9 +79,13 @@ export const groups = [
   ]],
 ];
 
+export const inssTerms = [108, 96, 84, 72, 60, 48, 36, 24, 12];
+export const siapeTerms = [120, ...inssTerms];
+
 export const initial = {
   covenant_group: "INSS",
   public_agency: "000001",
+  installment_quantity: String(inssTerms[0]),
   operation_type: "NOVA",
   formalization_subtype: "DIGITAL_WEB",
   simulation_type: "POR_VALOR_SOLICITADO",
@@ -97,6 +101,7 @@ export function toProposal(values, fields) {
     let target = proposal;
     for (const key of keys) target = target[key] ||= {};
     target[field] = type === "contracts" ? value.split("|").map((item) => item.trim())
+      : type === "currency" ? value.replace(/\D/g, "") / 100
       : type === "money" ? value.includes(",") ? value.replaceAll(".", "").replace(",", ".") : value
       : value;
   }

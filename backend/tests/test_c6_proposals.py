@@ -226,3 +226,42 @@ async def test_clt_requires_active_credential_and_reports_authorization(client, 
     assert (await http.post("clt/autorizacao/status", json={"cpf": data["cpf"]})).json()["status"] == "AUTORIZADO"
     credentials["is_active"] = False
     assert (await http.post("clt/autorizacao", json=data)).status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_terms_and_contact_validation(client):
+    http, calls, _, _ = client
+    proposal = sample()
+    proposal["installment_quantity"] = 120
+    assert (await http.post("propostas/simular", json=proposal)).status_code == 422
+
+    proposal["covenant_group"] = "SIAPE_SERVIDOR"
+    proposal["public_agency"] = "013000"
+    assert (await http.post("propostas/simular", json=proposal)).status_code == 200
+    assert calls[-1][3]["json"]["installment_quantity"] == 120
+
+    proposal["client"].update(email="nome@dominio", mobile_phone_area_code="8A", mobile_phone_number="90000000")
+    invalid = await http.post("propostas/simular", json=proposal)
+    assert invalid.status_code == 422
+    for field in ("email", "mobile_phone_area_code", "mobile_phone_number"):
+        assert any(field in message for message in invalid.json()["detail"])
+
+
+@pytest.mark.asyncio
+async def test_cep_lookup(client, monkeypatch):
+    http, _, _, _ = client
+
+    async def lookup(self, url):
+        payload = (
+            {"logradouro": "Praça da Sé", "bairro": "Sé", "localidade": "São Paulo", "uf": "SP"}
+            if url.endswith("/01001000/json/") else {"erro": True}
+        )
+        return httpx.Response(200, json=payload, request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", lookup)
+    valid = await http.request("GET", "propostas/cep/01001000")
+    assert valid.json() == {
+        "street": "Praça da Sé", "neighborhood": "Sé", "city": "São Paulo", "federation_unit": "SP",
+    }
+    assert (await http.request("GET", "propostas/cep/99999999")).status_code == 404
+    assert (await http.request("GET", "propostas/cep/0100")).status_code == 422
