@@ -49,6 +49,31 @@ function SubmissionResult({ result }) {
   );
 }
 
+function BatchProgress({ progress }) {
+  const { total, confirmed, uncertain, failed } = progress;
+  const processed = confirmed + uncertain + failed;
+  const percent = Math.round(processed / total * 100);
+  const complete = processed === total;
+
+  return (
+    <div className="rounded-xl border border-blue-200 bg-blue-50 p-4 dark:border-blue-800 dark:bg-blue-950/50">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <p id="c6-batch-progress-title" className="font-semibold">
+          {complete ? "Envio em lote concluído" : "Enviando propostas ao C6…"}
+        </p>
+        <p className="text-sm font-semibold tabular-nums">{processed} de {total} processadas · {percent}%</p>
+      </div>
+      <progress value={processed} max={total} aria-labelledby="c6-batch-progress-title"
+        className="mt-2 block h-2 w-full overflow-hidden rounded-full bg-blue-100 accent-blue-700 dark:bg-blue-900 [&::-moz-progress-bar]:bg-blue-700 [&::-webkit-progress-bar]:bg-transparent [&::-webkit-progress-value]:bg-blue-700 [&::-webkit-progress-value]:transition-all" />
+      <p role={complete ? "status" : undefined} className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-sm">
+        <span><strong>{confirmed}</strong> confirmadas</span>
+        <span><strong>{uncertain}</strong> em conferência</span>
+        <span><strong>{failed}</strong> com erro</span>
+      </p>
+    </div>
+  );
+}
+
 function OfferPicker({ row, onSelect, disabled }) {
   return (
     <fieldset className="grid gap-2" disabled={disabled}>
@@ -109,6 +134,7 @@ export default function C6ProposalsPage() {
   const receiptHeading = useRef(null);
   const manualForm = useRef(null);
   const [rows, setRows] = useState([]);
+  const [batchProgress, setBatchProgress] = useState(null);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
@@ -272,6 +298,34 @@ export default function C6ProposalsPage() {
   }
 
   const pending = rows.filter((row) => row.ofertas && row.selected !== null && row.checked && !row.result);
+
+  function sendBatch() {
+    return run("Enviando propostas…", async () => {
+      setBatchProgress({ total: pending.length, confirmed: 0, uncertain: 0, failed: 0 });
+      for (const row of pending) {
+        setBusy(`Enviando linha ${row.linha} ao C6…`);
+        let outcome;
+        try {
+          const result = await submit(row);
+          const confirmed = confirmedReceipt(result);
+          if (confirmed) {
+            setRows((current) => current.map((item) => item.linha === row.linha
+              ? { linha: item.linha, result: confirmed }
+              : item));
+            outcome = "confirmed";
+          } else {
+            updateRow(row.linha, { result, error: "" });
+            outcome = result.status === "recusada" ? "failed" : "uncertain";
+          }
+        } catch (err) {
+          updateRow(row.linha, { error: err.message, checked: false });
+          outcome = "failed";
+        }
+        setBatchProgress((current) => ({ ...current, [outcome]: current[outcome] + 1 }));
+      }
+    });
+  }
+
   return (
     <div className="mx-auto max-w-[1300px] space-y-5 pb-12">
       <PageHeader title="Digitação" highlight="Propostas" subtitle="C6 Bank · Consignado INSS e SIAPE" />
@@ -395,6 +449,7 @@ export default function C6ProposalsPage() {
                   event.target.value = "";
                   if (!file) return;
                   setRows([]);
+                  setBatchProgress(null);
                   run("Validando planilha…", async () => {
                     const form = new FormData();
                     form.append("file", file);
@@ -444,26 +499,16 @@ export default function C6ProposalsPage() {
                 onClick={() => updateRow(row.linha, { id: null, ofertas: null, selected: null, checked: false, error: "" })}>Preparar nova simulação</button>}
             </article>
           ))}
-          {!!pending.length && <button className={button} disabled={!!busy}
-            onClick={() => run("Enviando propostas…", async () => {
-              for (const row of pending) {
-                setBusy(`Enviando linha ${row.linha} ao C6…`);
-                try {
-                  const result = await submit(row);
-                  const confirmed = confirmedReceipt(result);
-                  if (confirmed) {
-                    setRows((current) => current.map((item) => item.linha === row.linha
-                      ? { linha: item.linha, result: confirmed }
-                      : item));
-                  } else {
-                    updateRow(row.linha, { result, error: "" });
-                  }
-                } catch (err) {
-                  updateRow(row.linha, { error: err.message, checked: false });
-                }
-              }
-              setMessage("Envio concluído. Confira o resultado de cada linha.");
-            })}>Confirmar envio de {pending.length} {pending.length === 1 ? "proposta" : "propostas"}</button>}
+          {(batchProgress || pending.length > 0) && (
+            <div className="sticky bottom-3 z-10 space-y-2 rounded-xl bg-white/95 dark:bg-slate-900/95">
+              {batchProgress && <BatchProgress progress={batchProgress} />}
+              {pending.length > 0 && (
+                <button className={button} disabled={!!busy} onClick={sendBatch}>
+                  Confirmar envio de {pending.length} {pending.length === 1 ? "proposta" : "propostas"}
+                </button>
+              )}
+            </div>
+          )}
         </section>}
         {mode === "historico" && <C6History />}
       </>}
