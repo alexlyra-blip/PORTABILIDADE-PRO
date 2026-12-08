@@ -435,7 +435,7 @@ def history_category():
             situation.contains("aguard"), situation.contains("pendent"), situation.contains("pending"),
         )),
         and_(C6Proposal.status == "enviada", generic_pending,
-             or_(waiting_activity, formalization_pending)),
+             or_(waiting_activity, and_(activity == "", formalization_pending))),
         and_(situation.contains("formaliza"),
              formalization.in_(("pendente", "pending")),
              or_(situation.startswith("em formaliza"), situation.startswith("formaliza"))),
