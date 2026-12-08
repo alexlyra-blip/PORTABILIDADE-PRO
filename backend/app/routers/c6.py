@@ -1,0 +1,412 @@
+from typing import Annotated, get_args
+
+import csv
+import json
+import re
+from datetime import date, datetime, timedelta
+from hashlib import sha256
+from io import BytesIO, StringIO
+from urllib.parse import urlsplit
+from uuid import uuid4
+from zipfile import BadZipFile, ZipFile
+
+import httpx
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import Response
+from fastapi.routing import APIRoute
+from openpyxl import Workbook, load_workbook
+from openpyxl.styles import Font, PatternFill
+from openpyxl.utils.exceptions import InvalidFileException
+from pydantic import Field, ValidationError
+from sqlalchemy import delete, select, update
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.concurrency import run_in_threadpool
+
+from app.database import get_db
+from app.models.sqlalchemy_models import C6Proposal
+from app.routers.deps import get_current_user
+from app.services.bank_credentials_service import BankCredentialsService
+from app.services.c6_bank_service import C6BankError
+from app.services.c6_proposals import Agreement, CPF, C6ProposalService, Input, Proposal, Text
+
+class C6Route(APIRoute):
+    def get_route_handler(self):
+        handler = super().get_route_handler()
+
+        async def validate(request):
+            try:
+                return await handler(request)
+            except RequestValidationError as exc:
+                raise HTTPException(422, validation_messages(exc.errors())) from exc
+
+        return validate
+
+
+def validation_messages(issues):
+    return [".".join(map(str, issue["loc"])) + " — " + issue["msg"] for issue in issues]
+
+
+router = APIRouter(prefix="/c6", route_class=C6Route)
+MAX_ROWS = 50
+MAX_FILE_SIZE = 1_000_000
+PREVIEW_MINUTES = 30
+
+
+def fingerprint(*data) -> str:
+    return sha256(json.dumps(data, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
+async def c6_service(db: AsyncSession = Depends(get_db), user=Depends(get_current_user)):
+    if user.role not in ("admin", "promotora", "corretor", "vendedor"):
+        raise HTTPException(403, "Seu perfil não tem acesso à integração C6.")
+    credentials = await BankCredentialsService.get_decrypted_credentials(db, user_id=user.id, provider="C6")
+    if not credentials or not credentials.get("is_active") or not credentials.get("login") or not credentials.get("password"):
+        raise HTTPException(403, "Configure uma credencial ativa do C6 em Credenciais Bancárias.")
+    return C6ProposalService(credentials)
+
+
+def account_key(service: C6ProposalService) -> str:
+    return fingerprint(service.base_url, service.username.casefold(), service.promoter_code)
+
+
+def bank_link(value) -> str | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        url = urlsplit(value)
+    except ValueError:
+        return None
+    if (url.scheme in ("http", "https") and url.hostname and not url.username and not url.password
+            and any(url.hostname == domain or url.hostname.endswith("." + domain)
+                    for domain in ("c6consig.com.br", "c6bank.com.br", "c6bank.info"))):
+        return value
+    return None
+
+
+def bank_error(exc: Exception) -> HTTPException:
+    if isinstance(exc, C6BankError):
+        if exc.status_code in (401, 403):
+            return HTTPException(502, "O C6 recusou a credencial ou o acesso à operação.")
+        if exc.status_code is None and str(exc).startswith("O C6 não retornou"):
+            return HTTPException(502, str(exc))
+        code = f" Código do banco {exc.code}." if re.fullmatch(r"[A-Za-z0-9_.-]{1,40}", exc.code or "") else ""
+        return HTTPException(502, f"O C6 recusou ou não concluiu a operação.{code}")
+    return HTTPException(502, "Não foi possível obter uma resposta válida do C6.")
+
+
+class AuthorizationStatus(Input):
+    cpf: CPF
+
+
+class AuthorizationRequest(AuthorizationStatus):
+    nome: Text
+    data_nascimento: date
+    telefone: str | None = None
+
+
+@router.get("/disponibilidade")
+async def availability(service=Depends(c6_service)):
+    return {"ativo": True, "promotora_configurada": bool(service.promoter_code)}
+
+
+@router.post("/clt/autorizacao")
+async def authorize_clt(data: AuthorizationRequest, service=Depends(c6_service)):
+    if data.data_nascimento >= date.today():
+        raise HTTPException(422, "Informe uma data de nascimento válida.")
+    try:
+        result = await service.gerar_link_autorizacao(**data.model_dump(mode="json"))
+        if not bank_link(result["authorization_url"]):
+            raise C6BankError("O C6 não retornou um link de autorização válido.")
+        return result
+    except (C6BankError, httpx.HTTPError, ValueError) as exc:
+        raise bank_error(exc) from exc
+
+
+@router.post("/clt/autorizacao/status")
+async def authorization_status(data: AuthorizationStatus, service=Depends(c6_service)):
+    try:
+        result = await service.consultar_status_autorizacao(data.cpf)
+        return {"status": result["status"], "observacao": result["observacao"]}
+    except (C6BankError, httpx.HTTPError, ValueError) as exc:
+        raise bank_error(exc) from exc
+
+
+@router.get("/propostas/orgaos/{agreement}")
+async def agencies(agreement: Agreement, service=Depends(c6_service)):
+    try:
+        return await service.agencies(agreement)
+    except (C6BankError, httpx.HTTPError, ValueError, KeyError) as exc:
+        raise bank_error(exc) from exc
+
+
+@router.post("/propostas/simular")
+async def simulate(proposal: Proposal, service=Depends(c6_service), db=Depends(get_db), user=Depends(get_current_user)):
+    user_id = user.id
+    if not service.promoter_code:
+        raise HTTPException(422, "Informe o código da promotora em Credenciais Bancárias.")
+    try:
+        offers = await service.simulate(proposal)
+    except (C6BankError, httpx.HTTPError, ValueError) as exc:
+        raise bank_error(exc) from exc
+
+    now = datetime.utcnow()
+    await db.execute(delete(C6Proposal).where(C6Proposal.status == "simulada", C6Proposal.expires_at <= now))
+    preview = C6Proposal(
+        id=str(uuid4()), user_id=user_id, account_key=account_key(service),
+        input_key=fingerprint(proposal.model_dump(mode="json")), offers=offers,
+        status="simulada", expires_at=now + timedelta(minutes=PREVIEW_MINUTES),
+        covenant_group=proposal.covenant_group, operation_type=proposal.operation_type,
+    )
+    db.add(preview)
+    result = {"id": preview.id, "ofertas": offers}
+    await db.commit()
+    return result
+
+
+class Submission(Input):
+    preview_id: Annotated[str, Field(min_length=36, max_length=36)]
+    offer_index: Annotated[int, Field(ge=0)]
+    proposal: Proposal
+
+
+@router.post("/propostas/enviar")
+async def submit(data: Submission, service=Depends(c6_service), db=Depends(get_db), user=Depends(get_current_user)):
+    user_id = user.id
+    account = account_key(service)
+    preview = await db.get(C6Proposal, data.preview_id)
+    payload = data.proposal.model_dump(mode="json")
+    if (not preview or preview.user_id != user_id or preview.account_key != account
+            or preview.input_key != fingerprint(payload)):
+        raise HTTPException(404, "Simulação indisponível. Valide os dados e simule novamente.")
+    if preview.status in ("enviada", "em_verificacao", "enviando"):
+        return proposal_result(preview)
+    if preview.status != "simulada" or preview.expires_at <= datetime.utcnow():
+        raise HTTPException(409, "Simulação expirada ou encerrada. Simule novamente.")
+    if data.offer_index >= len(preview.offers):
+        raise HTTPException(422, "Selecione uma condição retornada pelo C6.")
+
+    offer = preview.offers[data.offer_index]
+    # Autenticação ocorre antes da reserva. Falhas aqui permitem uma tentativa normal.
+    try:
+        await service.autenticar()
+    except (C6BankError, httpx.HTTPError, ValueError) as exc:
+        raise bank_error(exc) from exc
+
+    # Bloqueia o mesmo pedido mesmo após simular novamente ou em outra aba.
+    submission_key = fingerprint(account, payload)
+    try:
+        result = await db.execute(
+            update(C6Proposal).where(C6Proposal.id == data.preview_id, C6Proposal.status == "simulada")
+            .values(status="enviando", submission_key=submission_key, offers=[])
+            .execution_options(synchronize_session=False)
+        )
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        raise HTTPException(409, "Esse pedido já tem um envio registrado. Confira o histórico antes de prosseguir.") from exc
+    if result.rowcount != 1:
+        raise HTTPException(409, "Envio já iniciado. Confira o histórico.")
+
+    proposal_number = None
+    status = "em_verificacao"
+    try:
+        proposal_number = await service.submit(data.proposal, offer)
+        status = "enviada"
+    except C6BankError as exc:
+        if exc.status_code in (400, 401, 403, 404, 405, 415, 422, 429):
+            await db.execute(update(C6Proposal).where(C6Proposal.id == data.preview_id)
+                             .values(status="recusada", submission_key=None))
+            await db.commit()
+            raise bank_error(exc) from exc
+    except (httpx.HTTPError, ValueError, AttributeError):
+        pass  # O banco pode ter recebido o pedido. O registro impede reenvio automático.
+    await db.execute(update(C6Proposal).where(C6Proposal.id == data.preview_id)
+                     .values(status=status, proposal_number=proposal_number))
+    await db.commit()
+    return {"id": data.preview_id, "status": status, "numero": proposal_number}
+
+
+def proposal_result(record: C6Proposal) -> dict:
+    return {
+        "id": record.id, "status": record.status, "numero": record.proposal_number,
+        "convenio": record.covenant_group, "operacao": record.operation_type,
+        "criada_em": record.created_at.isoformat() + "Z",
+    }
+
+
+@router.get("/propostas")
+async def history(service=Depends(c6_service), db=Depends(get_db), user=Depends(get_current_user)):
+    records = await db.scalars(
+        select(C6Proposal).where(C6Proposal.user_id == user.id, C6Proposal.account_key == account_key(service),
+                                 C6Proposal.status != "simulada")
+        .order_by(C6Proposal.created_at.desc()).limit(100)
+    )
+    return [proposal_result(record) for record in records]
+
+
+@router.get("/propostas/{record_id}/acompanhamento")
+async def follow_up(record_id: str, service=Depends(c6_service), db=Depends(get_db), user=Depends(get_current_user)):
+    record = await db.get(C6Proposal, record_id)
+    if not record or record.user_id != user.id or record.account_key != account_key(service) or not record.proposal_number:
+        raise HTTPException(404, "Proposta C6 indisponível.")
+    params = {"proposalNumber": record.proposal_number}
+    await db.rollback()
+    try:
+        data = await service.request("GET", "proposal", "c6bank_fgts_consult_v2", params=params)
+    except (C6BankError, httpx.HTTPError, ValueError) as exc:
+        raise bank_error(exc) from exc
+    result = {key: data.get(key) for key in ("situation", "current_activity_description", "formalization_status")}
+    try:
+        formalization = await service.request("GET", "proposal/formalization-url", "c6bank_url_consult_v1", params=params)
+    except (C6BankError, httpx.HTTPError, ValueError):
+        return result
+    url = bank_link(formalization.get("url"))
+    if formalization.get("status") == "ACTIVE" and url:
+        result["link"] = url
+    return result
+
+
+def spreadsheet_rows(content: bytes, filename: str):
+    if filename.lower().endswith(".csv"):
+        source = content.decode("utf-8-sig")
+        delimiter = ";" if source.splitlines() and ";" in source.splitlines()[0] else ","
+        yield from csv.reader(StringIO(source), delimiter=delimiter, strict=True)
+        return
+    if not filename.lower().endswith(".xlsx"):
+        raise ValueError("Selecione um arquivo .xlsx ou .csv.")
+    with ZipFile(BytesIO(content)) as archive:
+        if sum(member.file_size for member in archive.infolist()) > MAX_FILE_SIZE * 10:
+            raise ValueError("A planilha excede o tamanho permitido.")
+    workbook = load_workbook(BytesIO(content), read_only=True, keep_links=False)
+    try:
+        for row in workbook.worksheets[0].iter_rows(max_col=80):
+            if any(cell.data_type == "f" for cell in row):
+                raise ValueError("Substitua as fórmulas por valores na planilha.")
+            yield [
+                cell.value.date().isoformat() if isinstance(cell.value, datetime)
+                else str(cell.value).strip() if cell.value is not None else ""
+                for cell in row
+            ]
+    finally:
+        workbook.close()
+
+
+def parse_sheet(content: bytes, filename: str) -> list[dict]:
+    rows = spreadsheet_rows(content, filename)
+    raw_headers = next(rows, [])
+    headers = [field.strip() for field in raw_headers]
+    while headers and not headers[-1]:
+        headers.pop()
+    if not headers or len(headers) != len(set(headers)) or set(headers) - set(spreadsheet_columns(Proposal)):
+        raise ValueError("Use o cabeçalho do modelo de planilha.")
+    result = []
+    for number, values in enumerate(rows, start=2):
+        if number > MAX_ROWS + 1:
+            raise ValueError(f"Use até {MAX_ROWS} linhas de propostas por arquivo.")
+        if not any(value.strip() for value in values):
+            continue
+        payload = {}
+        try:
+            if any(value.strip() for value in values[len(headers):]):
+                raise ValueError("Há valores em colunas sem cabeçalho.")
+            for field, value in zip(headers, values):
+                value = value.strip()
+                if not value:
+                    continue
+                *parents, leaf = field.split(".")
+                target = payload
+                for parent in parents:
+                    target = target.setdefault(parent, {})
+                    if not isinstance(target, dict):
+                        raise ValueError("Cabeçalhos incompatíveis.")
+                if leaf in target:
+                    raise ValueError("Cabeçalhos incompatíveis.")
+                if field == "refinancing_contracts":
+                    target[leaf] = [item.strip() for item in value.split("|")]
+                elif field in ("amount", "client.income_amount"):
+                    target[leaf] = value.replace(".", "").replace(",", ".") if "," in value else value
+                else:
+                    target[leaf] = value
+            client = payload.get("client")
+            if (payload.get("covenant_group") == "INSS" and isinstance(client, dict)
+                    and isinstance(client.get("benefit_data"), dict)
+                    and client["benefit_data"].get("receive_card_benefit") == "Nao"):
+                payload.setdefault("payment", client.get("bank_data"))
+            proposal = Proposal.model_validate(payload)
+            result.append({"linha": number, "proposta": proposal.model_dump(mode="json")})
+        except ValidationError as exc:
+            errors = validation_messages(exc.errors(include_input=False))
+            result.append({"linha": number, "erros": errors})
+        except ValueError as exc:
+            result.append({"linha": number, "erros": [str(exc)]})
+    if not result:
+        raise ValueError("A planilha não contém propostas.")
+    return result
+
+
+@router.post("/propostas/importar")
+async def import_sheet(file: UploadFile = File(...), service=Depends(c6_service)):
+    content = await file.read(MAX_FILE_SIZE + 1)
+    if len(content) > MAX_FILE_SIZE:
+        raise HTTPException(422, "A planilha deve ter até 1 MB.")
+    try:
+        return await run_in_threadpool(parse_sheet, content, file.filename or "")
+    except (ValueError, csv.Error, BadZipFile, InvalidFileException, OSError, KeyError) as exc:
+        raise HTTPException(422, "Planilha inválida. " + (str(exc) if type(exc) is ValueError else "Confira o arquivo.")) from exc
+
+
+def spreadsheet_columns(model: type[Input], prefix: str = ""):
+    for field, info in model.model_fields.items():
+        column = prefix + field
+        nested = next(
+            (arg for arg in (info.annotation, *get_args(info.annotation))
+             if isinstance(arg, type) and issubclass(arg, Input)),
+            None,
+        )
+        if nested:
+            yield from spreadsheet_columns(nested, column + ".")
+        else:
+            yield column
+
+
+@router.post("/propostas/modelo")
+async def spreadsheet_template(service=Depends(c6_service)):
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "Propostas"
+    sheet.freeze_panes = "A2"
+    sheet.append(list(spreadsheet_columns(Proposal)))
+    for cell in sheet[1]:
+        sheet.column_dimensions[cell.column_letter].width = min(55, max(18, len(cell.value) + 3))
+        cell.font = Font(bold=True, color="FFFFFF")
+        cell.fill = PatternFill("solid", fgColor="1E3A8A")
+    for cells in sheet.iter_rows(min_row=2, max_row=MAX_ROWS + 1):
+        for cell in cells:
+            cell.number_format = "@"
+
+    guide = workbook.create_sheet("Instruções")
+    guide.column_dimensions["A"].width = 110
+    for line in (
+        "Propostas C6 · preencha a primeira aba e preserve os cabeçalhos.",
+        "Uma linha por proposta. Datas: AAAA-MM-DD. Preserve os zeros de CPF, códigos, NB e matrícula.",
+        "covenant_group: INSS, SIAPE_SERVIDOR ou SIAPE_PENSIONISTA.",
+        "public_agency: código do órgão / UPAG do cliente. Para INSS, o padrão da API é 000001.",
+        "operation_type: NOVA (margem livre) ou REFINANCIAMENTO. Separe os contratos com |.",
+        "formalization_subtype: DIGITAL_WEB ou PLUS.",
+        "simulation_type: POR_VALOR_SOLICITADO ou POR_VALOR_PARCELA. Preencha o valor em amount.",
+        "Sentido de Sim / Nao: use a grafia do banco sem acento.",
+        "INSS: preencha a espécie, o UF, a forma de recebimento e os campos client.bank_data.",
+        "INSS com benefício em conta: os dados de liberação são preenchidos a partir da conta do benefício.",
+        "SIAPE pensionista: preencha a matrícula do instituidor em client.professional_data.founder_enrollment.",
+        "Consulte os demais códigos no painel Importar planilha do Portabilidade PRO.",
+    ):
+        guide.append([line])
+    output = BytesIO()
+    workbook.save(output)
+    return Response(
+        output.getvalue(),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": 'attachment; filename="modelo_propostas_c6.xlsx"'},
+    )

@@ -5,6 +5,7 @@ import { AnimatePresence, motion } from "framer-motion";
 import { api } from "@/utils/api";
 import { useToast } from "@/components/ToastProvider";
 import PageHeader from "@/components/PageHeader";
+import C6CltAuthorization from "@/components/C6CltAuthorization";
 
 const Icon = {
   Sparkles: ({ className = "w-5 h-5" }) => (
@@ -1279,6 +1280,7 @@ export default function CltMultibancosPage() {
           })}
         </div>
       </PageHeader>
+      <C6CltAuthorization cpf={form.cpf} nome={form.nome} telefone={form.telefone} />
 
       <div className="grid gap-7 xl:grid-cols-[420px_minmax(0,1fr)]">
         <GlassCard className="h-fit">

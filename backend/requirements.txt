@@ -18,3 +18,5 @@ pdfplumber
 aiohttp
 google-generativeai
 supabase
+
+openpyxl

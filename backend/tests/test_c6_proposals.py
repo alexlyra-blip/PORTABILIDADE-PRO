@@ -1,0 +1,228 @@
+import os
+from io import BytesIO
+from secrets import token_urlsafe
+from types import SimpleNamespace
+
+import httpx
+import pytest
+import pytest_asyncio
+from fastapi import FastAPI
+from openpyxl import load_workbook
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+os.environ.setdefault("DATABASE_URL", "sqlite+aiosqlite:///c6-tests.db")
+
+from app.database import get_db
+from app.models.sqlalchemy_models import C6Proposal
+from app.routers import c6
+from app.routers.deps import get_current_user
+from app.services.c6_proposals import C6ProposalService, Proposal, read_offers
+
+
+def sample():
+    account = {
+        "bank_code": "033", "agency_number": "0001", "account_type": "ContaCorrenteIndividual",
+        "account_number": "000123", "account_digit": "0",
+    }
+    return {
+        "covenant_group": "INSS", "public_agency": "000001", "typist_code": "000100",
+        "tax_identifier_of_certified_agent": "111.444.777-35",
+        "operation_type": "NOVA", "formalization_subtype": "DIGITAL_WEB",
+        "simulation_type": "POR_VALOR_SOLICITADO", "installment_quantity": 96,
+        "amount": "1000.00", "payment": account.copy(),
+        "client": {
+            "tax_identifier": "529.982.247-25", "name": "Cliente Fictício", "document_type": "RG",
+            "document_number": "0010", "document_federation_unit": "PE", "issuance_date": "2000-01-01",
+            "government_agency_which_has_issued_the_document": "SSP", "marital_status": "Solteiro",
+            "politically_exposed_person": "Nao", "birth_date": "1970-01-01", "gender": "Feminino",
+            "income_amount": 2000, "mother_name": "Nome Fictício", "email": "teste@example.com",
+            "mobile_phone_area_code": "81", "mobile_phone_number": "900000001",
+            "bank_data": account.copy(), "benefit_data": {"receive_card_benefit": "Nao", "federation_unit": "PE"},
+            "address": {"zip_code": "50000000", "street": "Rua A", "number": "1",
+                        "neighborhood": "Centro", "city": "Recife", "federation_unit": "PE"},
+            "professional_data": {"enrollment": "0123456789", "benefit_type": "42"},
+        },
+    }
+
+
+def terms():
+    return {
+        "covenant": {"code": "000014", "description": "C6 Tabela 14"}, "product": {"code": "000001"},
+        "installment_quantity": 96, "requested_amount": 1000, "principal_amount": 1050,
+        "installment_amount": 45, "iof_amount": 50, "net_amount": 1000, "client_amount": 1000,
+        "first_due_date": "2027-01-01", "last_due_date": "2034-12-01",
+        "monthly_effective_total_cost_rate": 1.9, "annual_effective_total_cost_rate": 25,
+        "monthly_customer_rate": 1.8, "annual_customer_rate": 24,
+    }
+
+
+@pytest_asyncio.fixture
+async def client(monkeypatch):
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    async with engine.begin() as db:
+        await db.run_sync(C6Proposal.__table__.create)
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+
+    async def db_dependency():
+        async with sessions() as db:
+            yield db
+
+    actor = SimpleNamespace(id=51, role="corretor")
+    credential = {"login": "ficticio", "password": token_urlsafe(24), "is_active": True,
+                  "extra_credentials": {"promoter_code": "000037"}}
+
+    async def credentials(db, *, user_id, provider):
+        assert user_id == actor.id
+        assert provider == "C6"
+        return credential
+
+    async def authenticate(self):
+        return "token-simulado"
+
+    calls = []
+
+    async def request(self, method, path, media_type, **kwargs):
+        calls.append((method, path, media_type, kwargs))
+        if path == "proposal/simulation":
+            return {"conditions": [terms()]}
+        if path == "proposal" and method == "POST":
+            return {"proposal_number": "90000055"}
+        if path == "proposal" and method == "GET":
+            return {"situation": "Aguarda Formalização"}
+        if path == "proposal/formalization-url":
+            return {"url": "https://web.c6consig.com.br/ficticio", "status": "ACTIVE"}
+        raise AssertionError(path)
+
+    monkeypatch.setattr(c6.BankCredentialsService, "get_decrypted_credentials", credentials)
+    monkeypatch.setattr(C6ProposalService, "autenticar", authenticate)
+    monkeypatch.setattr(C6ProposalService, "request", request)
+    app = FastAPI()
+    app.include_router(c6.router, prefix="/api")
+    app.dependency_overrides[get_db] = db_dependency
+    app.dependency_overrides[get_current_user] = lambda: actor
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test/api/c6/") as http:
+        yield http, calls, actor, credential
+    await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_proposal_full_flow_and_duplicate_protection(client):
+    http, calls, actor, _ = client
+    proposal = sample()
+    preview = (await http.post("propostas/simular", json=proposal)).json()
+    assert calls[0][3]["json"]["client"]["enrollment"] == "0123456789"
+    request = {"preview_id": preview["id"], "offer_index": 0, "proposal": proposal}
+
+    actor.id += 1
+    assert (await http.post("propostas/enviar", json=request)).status_code == 404
+    actor.id -= 1
+
+    stale = sample()
+    stale["amount"] = 1100
+    assert (await http.post("propostas/enviar", json={**request, "proposal": stale})).status_code == 404
+    result = await http.post("propostas/enviar", json=request)
+    assert result.json()["numero"] == "90000055"
+    sent = calls[-1][3]["json"]
+    assert sent["credit_condition"]["covenant_code"] == "000014"
+    assert sent["credit_condition"]["installment_amount"] == 45
+    assert sent["origin"]["promoter_code"] == "000037"
+    assert (await http.post("propostas/enviar", json=request)).json()["numero"] == "90000055"
+
+    new_preview = (await http.post("propostas/simular", json=proposal)).json()
+    assert (await http.post("propostas/enviar", json={**request, "preview_id": new_preview["id"]})).status_code == 409
+    assert sum(path == "proposal" and method == "POST" for method, path, *_ in calls) == 1
+    assert (await http.get("propostas")).json()[0]["numero"] == "90000055"
+    tracking = await http.get(f"propostas/{preview['id']}/acompanhamento")
+    assert tracking.json() == {"situation": "Aguarda Formalização", "current_activity_description": None,
+                               "formalization_status": None, "link": "https://web.c6consig.com.br/ficticio"}
+
+
+@pytest.mark.asyncio
+async def test_timeout_prevents_resubmission(client, monkeypatch):
+    http, _, _, _ = client
+    attempts = 0
+
+    async def timeout(self, *args):
+        nonlocal attempts
+        attempts += 1
+        raise httpx.ReadTimeout("C6 ainda pode ter recebido a proposta")
+
+    monkeypatch.setattr(C6ProposalService, "submit", timeout)
+    preview = (await http.post("propostas/simular", json=sample())).json()
+    request = {"preview_id": preview["id"], "offer_index": 0, "proposal": sample()}
+    assert (await http.post("propostas/enviar", json=request)).json()["status"] == "em_verificacao"
+    assert (await http.post("propostas/enviar", json=request)).json()["status"] == "em_verificacao"
+    assert attempts == 1
+
+
+@pytest.mark.asyncio
+async def test_xlsx_import_validates_rows_without_calling_bank(client):
+    http, calls, _, _ = client
+    template = await http.post("propostas/modelo")
+    workbook = load_workbook(BytesIO(template.content))
+    sheet = workbook["Propostas"]
+
+    def write_row(number, proposal):
+        for header in sheet[1]:
+            value = proposal
+            for key in header.value.split("."):
+                value = value.get(key, {})
+            if value:
+                sheet.cell(number, header.column, value)
+
+    valid = sample()
+    valid.pop("payment")
+    write_row(2, valid)
+    invalid = sample()
+    invalid["client"]["tax_identifier"] = "00000000000"
+    write_row(3, invalid)
+    buffer = BytesIO()
+    workbook.save(buffer)
+    response = await http.post("propostas/importar", files={"file": ("lote.xlsx", buffer.getvalue())})
+    first, second = response.json()
+    assert first["linha"] == 2
+    assert first["proposta"]["payment"]["account_number"] == "000123"
+    assert second["linha"] == 3
+    assert "CPF inválido" in second["erros"][0]
+    assert calls == []
+
+
+def test_siape_pensioner_refin_payload():
+    data = sample()
+    data.update(covenant_group="SIAPE_PENSIONISTA", public_agency="013000", operation_type="REFINANCIAMENTO",
+                simulation_type="POR_VALOR_PARCELA", amount=45, refinancing_contracts=["000000123"])
+    data["client"].pop("benefit_data")
+    data["client"].pop("bank_data")
+    data["client"]["professional_data"] = {"enrollment": "000001", "founder_enrollment": "000002"}
+    proposal = Proposal.model_validate(data)
+    simulation = proposal.simulation_payload("000037")
+    assert "requested_amount" not in simulation
+    assert simulation["installment_amount"] == 45
+    assert simulation["product_type_code"] == "0002"
+    assert simulation["client"]["founder_enrollment"] == "000002"
+    included = proposal.inclusion_payload("000037", read_offers(terms())[0])
+    assert included["refinancing_contracts"] == ["000000123"]
+    assert included["client"]["professional_data"]["founder_enrollment"] == "000002"
+
+
+@pytest.mark.asyncio
+async def test_clt_requires_active_credential_and_reports_authorization(client, monkeypatch):
+    http, _, _, credentials = client
+
+    async def generate(self, **data):
+        assert data["cpf"] == "52998224725"
+        assert data["data_nascimento"] == "1970-01-01"
+        return {"authorization_url": "https://web.c6consig.com.br/ficticio", "data_expiracao": "2027-01-01"}
+
+    async def check(self, cpf):
+        assert cpf == "52998224725"
+        return {"status": "AUTORIZADO", "observacao": None}
+
+    monkeypatch.setattr(C6ProposalService, "gerar_link_autorizacao", generate)
+    monkeypatch.setattr(C6ProposalService, "consultar_status_autorizacao", check)
+    data = {"cpf": "529.982.247-25", "nome": "Cliente Fictício", "data_nascimento": "1970-01-01"}
+    assert (await http.post("clt/autorizacao", json=data)).json()["authorization_url"].startswith("https://")
+    assert (await http.post("clt/autorizacao/status", json={"cpf": data["cpf"]})).json()["status"] == "AUTORIZADO"
+    credentials["is_active"] = False
+    assert (await http.post("clt/autorizacao", json=data)).status_code == 403

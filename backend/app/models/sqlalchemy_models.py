@@ -1,5 +1,5 @@
 from sqlalchemy import UniqueConstraint
-from sqlalchemy import Column, Integer, String, Float, Boolean, ForeignKey, DateTime, Text, Numeric
+from sqlalchemy import Column, JSON, Integer, String, Float, Boolean, ForeignKey, DateTime, Text, Numeric
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
@@ -1038,3 +1038,21 @@ class CardSaleAudit(Base):
         "User",
         foreign_keys=[actor_user_id],
     )
+
+
+class C6Proposal(Base):
+    __tablename__ = "c6_proposals"
+
+    id = Column(String(36), primary_key=True)
+    # Keep a minimal submission record to prevent duplicate inclusion after timeout.
+    user_id = Column(Integer, nullable=False, index=True)
+    account_key = Column(String(64), nullable=False)
+    input_key = Column(String(64), nullable=False)
+    submission_key = Column(String(64), unique=True)
+    offers = Column(JSON, nullable=False)
+    status = Column(String(24), nullable=False)
+    proposal_number = Column(String(40))
+    covenant_group = Column(String(24), nullable=False)
+    operation_type = Column(String(24), nullable=False)
+    expires_at = Column(DateTime, nullable=False, index=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
