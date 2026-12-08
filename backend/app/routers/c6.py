@@ -391,9 +391,16 @@ async def history(
 
 
 def history_category():
-    situation = func.lower(func.trim(func.replace(
-        func.replace(func.coalesce(C6ProposalTracking.bank_situation, ""), "Á", "á"), "_", " ",
-    )))
+    def normalized(column):
+        value = func.coalesce(column, "")
+        # Explicit accent folding also works on SQLite, whose lower() is ASCII-only.
+        for char, replacement in (("Á", "a"), ("á", "a"), ("Ã", "a"), ("ã", "a")):
+            value = func.replace(value, char, replacement)
+        return func.lower(func.trim(func.replace(value, "_", " ")))
+
+    situation = normalized(C6ProposalTracking.bank_situation)
+    activity = normalized(C6ProposalTracking.bank_activity)
+    formalization = normalized(C6ProposalTracking.formalization_status)
     rejected = or_(C6Proposal.status == "recusada", *(
         situation.contains(term) for term in ("recus", "reprov", "rejeit", "indefer", "reject", "denied")
     ))
@@ -404,20 +411,29 @@ def history_category():
     )
     pending = or_(
         C6Proposal.status.in_(("enviando", "em_verificacao")),
-        and_(C6Proposal.status == "enviada", C6ProposalTracking.bank_situation.is_(None)),
-        situation.in_(("análise", "analise")),
+        and_(C6Proposal.status == "enviada", situation == ""),
+        situation.in_(("pen", "analise")),
         *(situation.contains(term) for term in ("aguard", "pendent", "em análise", "em analise", "em processamento",
                                                "em andamento", "em formaliz", "pending")),
     )
-    # Keep explicit bank situations authoritative; formalization status is a
-    # fallback only when no bank situation has been returned.
-    formalization = func.lower(func.trim(func.coalesce(C6ProposalTracking.formalization_status, "")))
+    # C6 can return a generic pending code (PEN) with the actual stage
+    # in current_activity_description, e.g. AGUARDA FORM DIG WEB.
+    generic_pending = situation.in_(("", "pen", "pendente", "pending"))
+    formalization_pending = formalization.in_(
+        ("pendente", "pending", "aguardando", "aguarda", "nao iniciado", "nao iniciada", "not started")
+    )
+    waiting_activity = and_(
+        or_(activity.contains("aguard"), activity.contains("pendent"), activity.contains("pending")),
+        or_(activity.contains(" form "), activity.contains(" formaliz"),
+            activity.endswith(" form"), activity.startswith("form ")),
+    )
+    # A specific bank situation takes precedence over stale stage data.
     awaiting_formalization = or_(
         and_(situation.contains("formaliza"), or_(
             situation.contains("aguard"), situation.contains("pendent"), situation.contains("pending"),
         )),
-        and_(C6Proposal.status == "enviada", situation == "",
-             formalization.in_(("pendente", "pending", "aguardando", "aguarda"))),
+        and_(C6Proposal.status == "enviada", generic_pending,
+             or_(waiting_activity, and_(activity == "", formalization_pending))),
         and_(situation.contains("formaliza"),
              formalization.in_(("pendente", "pending")),
              or_(situation.startswith("em formaliza"), situation.startswith("formaliza"))),
