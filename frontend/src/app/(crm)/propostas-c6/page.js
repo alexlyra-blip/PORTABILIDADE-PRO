@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import PageHeader from "@/components/PageHeader";
 import { api } from "@/utils/api";
 import { inssSpecies } from "@/utils/inssSpecies";
-import { groups, initial, inssTerms, siapeTerms, toProposal, padCustomerCpf, isValidCustomerCpf } from "./fields";
+import { groups, initial, inssTerms, siapeTerms, toProposal, formatContactField, padCustomerCpf, isValidCustomerCpf } from "./fields";
 import C6History from "./History";
 import upags from "./upags.json";
 
@@ -31,12 +31,26 @@ const labels = {
   em_verificacao: "Retorno inconclusivo · confirme no C6 antes de repetir",
 };
 
+function SubmissionResult({ result }) {
+  return (
+    <div role="status" className="mt-3 space-y-1">
+      <p className="font-semibold">{labels[result.status]} {result.numero && `· Nº ${result.numero}`}</p>
+      {result.aviso && <p className="text-sm">{result.aviso}</p>}
+      {result.referencia && <p className="break-all text-xs">Referência {result.referencia}</p>}
+    </div>
+  );
+}
+
 function OfferPicker({ row, onSelect, disabled }) {
   return (
     <fieldset className="grid gap-2" disabled={disabled}>
       <legend className="mb-2 font-semibold">Condições retornadas pelo C6</legend>
       {row.ofertas.map(({ description, credit_condition: credit }, index) => (
-        <label className="flex gap-3 rounded-lg border border-slate-300 p-3 dark:border-slate-700" key={index}>
+        <label key={index} className={`flex cursor-pointer gap-3 rounded-lg border p-3 transition-colors ${
+          row.selected === index
+            ? "border-blue-600 bg-blue-50 ring-1 ring-blue-600 dark:border-blue-400 dark:bg-blue-950/60 dark:ring-blue-400"
+            : "border-slate-300 hover:border-blue-400 dark:border-slate-700"
+        }`}>
           <input type="radio" name={row.id} checked={row.selected === index} onChange={() => onSelect(index)} />
           <span>
             <strong>{description} · {credit.covenant_code}</strong>
@@ -177,9 +191,21 @@ export default function C6ProposalsPage() {
   }
 
   async function submit(row) {
-    return api.post(`${endpoint}/enviar`, {
-      preview_id: row.id, offer_index: row.selected, proposal: row.proposta,
-    });
+    try {
+      return await api.post(`${endpoint}/enviar`, {
+        preview_id: row.id, offer_index: row.selected, proposal: row.proposta,
+      });
+    } catch (error) {
+      const interrupted = error instanceof TypeError
+        || (error.status >= 500 && !error.hasApiDetail)
+        || error instanceof SyntaxError;
+      if (!interrupted) throw error;
+      return {
+        status: "em_verificacao",
+        aviso: "O painel perdeu a resposta do envio. Consulte o Histórico ou o portal C6 antes de enviar novamente.",
+        referencia: row.id,
+      };
+    }
   }
 
   function simulateManual(event) {
@@ -236,8 +262,10 @@ export default function C6ProposalsPage() {
                       : type === "benefit" ? inssSpecies.map(({ value, label }) => [value, label])
                       : Array.isArray(type) ? type : null;
                     const digits = { ddd: 2, phone: 9, cep: 8 }[type];
+                    const storedValue = values[path] || "";
+                    const displayValue = type === "phone" || type === "cep" ? formatContactField(storedValue) : storedValue;
                     const props = {
-                      className: control, value: values[path] || "",
+                      className: control, value: displayValue,
                       required: !["optional", "optional-date"].includes(type),
                       onChange: (event) => {
                         const value = event.target.value;
@@ -267,8 +295,8 @@ export default function C6ProposalsPage() {
                             type={type === "optional-date" ? "date" : ["date", "email"].includes(type) ? type : "text"}
                             ref={type === "cpf" ? cpfInput : undefined}
                             inputMode={digits || type === "currency" || type === "cpf" ? "numeric" : type === "money" ? "decimal" : undefined}
-                            pattern={type === "email" ? emailPattern : type === "phone" ? "9[0-9]{8}" : digits ? `[0-9]{${digits}}` : undefined}
-                            placeholder={({ ddd: "Ex. 81", phone: "9 dígitos, sem DDD", cep: "8 dígitos", currency: "R$ 0,00" })[type]}
+                            pattern={type === "email" ? emailPattern : type === "phone" ? "9[0-9]{4}-[0-9]{4}" : type === "cep" ? "[0-9]{5}-[0-9]{3}" : digits ? `[0-9]{${digits}}` : undefined}
+                            placeholder={({ ddd: "Ex. 81", phone: "XXXXX-XXXX", cep: "XXXXX-XXX", currency: "R$ 0,00" })[type]}
                             aria-invalid={(type === "email" && emailInvalid) || (type === "cpf" && cpfInvalid) || undefined}
                             aria-describedby={type === "email" && emailInvalid ? "c6-email-error" : type === "cep" ? "c6-cep-status" : type === "cpf" && cpfInvalid ? "c6-cpf-error" : undefined}
                             onBlur={type === "email" ? () => setEmailVisited(true) : type === "cpf" ? (event) => {
@@ -297,7 +325,7 @@ export default function C6ProposalsPage() {
           </form>
           {manual && <div className={panel}>
             <OfferPicker row={manual} disabled={!!busy || !!manual.result} onSelect={(selected) => setManual({ ...manual, selected })} />
-            {manual.result ? <p className="mt-3 font-semibold">{labels[manual.result.status]} {manual.result.numero && `· Nº ${manual.result.numero}`}</p> :
+            {manual.result ? <SubmissionResult result={manual.result} /> :
               <button className={button + " mt-3"} disabled={!!busy || manual.selected === null}
                 onClick={() => run("Enviando proposta…", async () => {
                   const result = await submit(manual);
@@ -359,7 +387,7 @@ export default function C6ProposalsPage() {
                   checked={!!row.checked} onChange={(event) => updateRow(row.linha, { checked: event.target.checked })} />
                   Incluir esta proposta no envio</label>
               </>}
-              {row.result && <p>{labels[row.result.status]} {row.result.numero && `· Nº ${row.result.numero}`}</p>}
+              {row.result && <SubmissionResult result={row.result} />}
               {row.proposta && !row.ofertas && !row.error && <p>Dados validados. Aguardando simulação.</p>}
               {row.error && row.id && !row.result && <button className={secondary + " mt-2"} disabled={!!busy}
                 onClick={() => updateRow(row.linha, { id: null, ofertas: null, selected: null, checked: false, error: "" })}>Preparar nova simulação</button>}

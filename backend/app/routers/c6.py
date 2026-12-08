@@ -3,6 +3,7 @@ from typing import Annotated, get_args
 import asyncio
 import csv
 import json
+import logging
 import re
 from datetime import date, datetime, timedelta
 from hashlib import sha256
@@ -55,6 +56,9 @@ router = APIRouter(prefix="/c6", route_class=C6Route)
 MAX_ROWS = 50
 MAX_FILE_SIZE = 1_000_000
 PREVIEW_MINUTES = 30
+SUBMISSION_AUTH_TIMEOUT = 10
+SUBMISSION_BANK_TIMEOUT = 16
+logger = logging.getLogger("uvicorn.error")
 
 
 def fingerprint(*data) -> str:
@@ -97,6 +101,23 @@ def bank_error(exc: Exception) -> HTTPException:
         code = f" Código do banco {exc.code}." if re.fullmatch(r"[A-Za-z0-9_.-]{1,40}", exc.code or "") else ""
         return HTTPException(502, f"O C6 recusou ou não concluiu a operação.{code}")
     return HTTPException(502, "Não foi possível obter uma resposta válida do C6.")
+
+
+def submission_diagnostic(reference: str, phase: str, exc: Exception) -> str:
+    upstream_status = getattr(exc, "status_code", None)
+    code = getattr(exc, "code", None)
+    safe_code = code if isinstance(code, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,40}", code) else None
+    logger.warning(
+        "C6 proposta referencia=%s fase=%s http_c6=%s codigo_c6=%s erro=%s",
+        reference, phase, upstream_status, safe_code, type(exc).__name__,
+    )
+    parts = []
+    if upstream_status is not None:
+        parts.append(f"HTTP C6 {upstream_status}")
+    if safe_code:
+        parts.append(f"código {safe_code}")
+    parts.append(f"referência {reference}")
+    return " · ".join(parts)
 
 
 class AuthorizationStatus(Input):
@@ -215,11 +236,19 @@ async def submit(data: Submission, service=Depends(c6_service), db=Depends(get_d
         raise HTTPException(422, "Selecione uma condição retornada pelo C6.")
 
     offer = preview.offers[data.offer_index]
-    # Autenticação ocorre antes da reserva. Falhas aqui permitem uma tentativa normal.
+    # A autenticação tem prazo próprio e ocorre antes do envio da proposta.
     try:
-        await service.autenticar()
-    except (C6BankError, httpx.HTTPError, ValueError) as exc:
-        raise bank_error(exc) from exc
+        async with asyncio.timeout(SUBMISSION_AUTH_TIMEOUT):
+            await service.autenticar()
+    except (C6BankError, httpx.HTTPError, ValueError, TimeoutError) as exc:
+        diagnostic = submission_diagnostic(data.preview_id, "autenticacao", exc)
+        if getattr(exc, "status_code", None) in (401, 403):
+            message = "O C6 recusou a autenticação. Confira a credencial bancária."
+        elif isinstance(exc, (TimeoutError, httpx.TimeoutException)):
+            message = "A autenticação no C6 excedeu o tempo limite. A proposta ainda não foi enviada."
+        else:
+            message = "Não foi possível autenticar no C6. A proposta ainda não foi enviada."
+        raise HTTPException(502, f"{message} {diagnostic}") from exc
 
     # Bloqueia o mesmo pedido mesmo após simular novamente ou em outra aba.
     submission_key = fingerprint(account, payload)
@@ -239,23 +268,44 @@ async def submit(data: Submission, service=Depends(c6_service), db=Depends(get_d
     except IntegrityError as exc:
         await db.rollback()
         raise HTTPException(409, "Esse pedido já tem um envio registrado. Confira o histórico antes de prosseguir.") from exc
+    notice = None
     proposal_number = None
     status = "em_verificacao"
     try:
-        proposal_number = await service.submit(data.proposal, offer)
+        async with asyncio.timeout(SUBMISSION_BANK_TIMEOUT):
+            proposal_number = await service.submit(data.proposal, offer)
         status = "enviada"
-    except C6BankError as exc:
-        if exc.status_code in (400, 401, 403, 404, 405, 415, 422, 429):
+    except (C6BankError, httpx.HTTPError, ValueError, AttributeError, TimeoutError) as exc:
+        diagnostic = submission_diagnostic(data.preview_id, "inclusao", exc)
+        code = getattr(exc, "status_code", None)
+        if code in (400, 401, 403, 404, 405, 415, 422, 429):
             await db.execute(update(C6Proposal).where(C6Proposal.id == data.preview_id)
                              .values(status="recusada", submission_key=None))
             await db.commit()
-            raise bank_error(exc) from exc
-    except (httpx.HTTPError, ValueError, AttributeError):
-        pass  # O banco pode ter recebido o pedido. O registro impede reenvio automático.
+            if code in (401, 403):
+                message, status_code = "O C6 recusou a permissão para incluir propostas.", 502
+            elif code in (400, 422):
+                message, status_code = "O C6 recusou os dados da proposta.", 422
+            elif code == 429:
+                message, status_code = "O C6 limitou temporariamente os envios.", 503
+            else:
+                message, status_code = "O C6 recusou a requisição de inclusão.", 502
+            raise HTTPException(status_code, f"{message} {diagnostic}") from exc
+        if isinstance(exc, (TimeoutError, httpx.TimeoutException)):
+            reason = "A inclusão no C6 excedeu o tempo limite."
+        elif code is not None and code >= 500:
+            reason = f"O C6 retornou HTTP {code} sem confirmar a inclusão."
+        else:
+            reason = "O C6 não confirmou a inclusão."
+        notice = f"{reason} Confira o histórico ou o portal C6 antes de repetir."
+
     await db.execute(update(C6Proposal).where(C6Proposal.id == data.preview_id)
                      .values(status=status, proposal_number=proposal_number))
     await db.commit()
-    return {"id": data.preview_id, "status": status, "numero": proposal_number}
+    result = {"id": data.preview_id, "status": status, "numero": proposal_number}
+    if notice:
+        result.update(aviso=notice, referencia=data.preview_id)
+    return result
 
 
 def search_name(value: str) -> str:

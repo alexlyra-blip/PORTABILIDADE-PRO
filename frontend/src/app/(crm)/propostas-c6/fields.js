@@ -126,3 +126,8 @@ export function isValidCustomerCpf(value) {
     return Number(digits[length]) === sum * 10 % 11 % 10;
   });
 }
+
+
+export function formatContactField(digits) {
+  return digits.length > 5 ? `${digits.slice(0, 5)}-${digits.slice(5)}` : digits;
+}
