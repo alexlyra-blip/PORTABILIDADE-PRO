@@ -1,4 +1,4 @@
-from typing import Annotated, get_args
+from typing import Annotated, Literal, get_args
 
 import asyncio
 import csv
@@ -22,7 +22,7 @@ from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Font, PatternFill
 from openpyxl.utils.exceptions import InvalidFileException
 from pydantic import Field, ValidationError
-from sqlalchemy import delete, or_, select, update
+from sqlalchemy import and_, delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
@@ -30,7 +30,7 @@ from starlette.concurrency import run_in_threadpool
 from app.database import get_db
 from app.models.sqlalchemy_models import C6Proposal, C6ProposalTracking
 from app.routers.deps import get_current_user
-from app.services.bank_credentials_crypto import bank_lookup_digest
+from app.services.bank_credentials_crypto import BankCredentialsCryptoError, bank_lookup_digest, decrypt_text, encrypt_text
 from app.services.bank_credentials_service import BankCredentialsService
 from app.services.c6_bank_service import C6BankError
 from app.services.c6_proposals import Agreement, CPF, C6ProposalService, C6ProposalValidationError, INSS_TERMS, SIAPE_TERMS, Input, Proposal, Text
@@ -330,7 +330,17 @@ def tracking_identity(name, cpf) -> dict:
         if len(digits) == 11:
             fields["cpf_digest"] = cpf_digest(digits)
             fields["cpf_suffix"] = digits[-4:]
+            fields["cpf_encrypted"] = encrypt_text(digits)
     return fields
+
+
+def tracking_cpf(tracking: C6ProposalTracking | None) -> str | None:
+    if tracking and tracking.cpf_encrypted:
+        try:
+            return C6ProposalService.formatar_cpf(decrypt_text(tracking.cpf_encrypted))
+        except BankCredentialsCryptoError:
+            logger.warning("CPF indisponível no acompanhamento C6 referencia=%s", tracking.proposal_id)
+    return None
 
 
 def proposal_result(record: C6Proposal, tracking: C6ProposalTracking | None = None) -> dict:
@@ -339,6 +349,7 @@ def proposal_result(record: C6Proposal, tracking: C6ProposalTracking | None = No
         "convenio": record.covenant_group, "operacao": record.operation_type,
         "criada_em": record.created_at.isoformat() + "Z",
         "cliente": tracking.customer_name if tracking else None,
+        "cpf": tracking_cpf(tracking),
         "cpf_final": tracking.cpf_suffix if tracking else None,
         "situacao_banco": tracking.bank_situation if tracking else None,
         "atividade_banco": tracking.bank_activity if tracking else None,
@@ -364,8 +375,26 @@ async def history(
     return await search_history(db, user.id, account_key(service), "", offset, limite)
 
 
-async def search_history(db, user_id: int, account: str, busca: str, offset: int, limite: int):
+async def search_history(
+    db, user_id: int, account: str, busca: str, offset: int, limite: int,
+    filtro: str = "todos", situacao_banco: str | None = None,
+):
     query = history_query(user_id, account)
+    if situacao_banco:
+        query = query.where(C6ProposalTracking.bank_situation == situacao_banco)
+    elif filtro == "recusadas":
+        situation = func.lower(func.coalesce(C6ProposalTracking.bank_situation, ""))
+        query = query.where(or_(C6Proposal.status == "recusada", *(
+            situation.contains(term) for term in ("recus", "reprov", "rejeit", "indefer", "reject", "denied")
+        )))
+    elif filtro == "pendentes":
+        situation = func.lower(func.replace(func.coalesce(C6ProposalTracking.bank_situation, ""), "Á", "á"))
+        query = query.where(or_(
+            C6Proposal.status.in_(("enviando", "em_verificacao")),
+            and_(C6Proposal.status == "enviada", C6ProposalTracking.bank_situation.is_(None)),
+            situation.in_(("análise", "analise")),
+            *(situation.contains(term) for term in ("aguard", "pendent", "em análise", "em analise", "em processamento", "em andamento", "em formaliz", "pending")),
+        ))
     search = busca.strip()
     if search:
         if re.fullmatch(r"[0-9.\- ]+", search):
@@ -383,6 +412,8 @@ async def search_history(db, user_id: int, account: str, busca: str, offset: int
 
 
 class HistorySearch(Input):
+    filtro: Literal["todos", "recusadas", "pendentes"] = "todos"
+    situacao_banco: Annotated[str, Field(min_length=1, max_length=200)] | None = None
     busca: Annotated[str, Field(max_length=150)] = ""
     offset: Annotated[int, Field(ge=0)] = 0
     limite: Annotated[int, Field(ge=1, le=100)] = 100
@@ -393,7 +424,16 @@ async def history_search(
     data: HistorySearch,
     service=Depends(c6_service), db=Depends(get_db), user=Depends(get_current_user),
 ):
-    return await search_history(db, user.id, account_key(service), data.busca, data.offset, data.limite)
+    return await search_history(
+        db, user.id, account_key(service), data.busca, data.offset, data.limite, data.filtro, data.situacao_banco,
+    )
+
+
+@router.get("/propostas/situacoes")
+async def history_statuses(service=Depends(c6_service), db=Depends(get_db), user=Depends(get_current_user)):
+    situation = C6ProposalTracking.bank_situation
+    query = history_query(user.id, account_key(service)).with_only_columns(situation, maintain_column_froms=True)
+    return list(await db.scalars(query.where(situation.is_not(None), situation != "").distinct().order_by(situation)))
 
 
 class StatusRefresh(Input):
@@ -498,7 +538,8 @@ async def index_legacy(
 ):
     query = history_query(user.id, account_key(service)).where(
         C6Proposal.proposal_number.is_not(None), C6Proposal.id > payload.depois_de,
-        or_(C6ProposalTracking.customer_name.is_(None), C6ProposalTracking.cpf_digest.is_(None)),
+        or_(C6ProposalTracking.customer_name.is_(None), C6ProposalTracking.cpf_digest.is_(None),
+            C6ProposalTracking.cpf_encrypted.is_(None)),
     )
     records = (await db.execute(query.order_by(C6Proposal.id).limit(4))).all()
     targets = [(record.id, record.proposal_number) for record, _ in records[:3]]

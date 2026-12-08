@@ -11,7 +11,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 import os
 import sqlite3
-from sqlalchemy import select, text
+from sqlalchemy import inspect, select, text
 
 # Carregar arquivo .env manualmente caso o dotenv não esteja instalado
 if os.path.exists(".env"):
@@ -143,6 +143,12 @@ async def startup_event():
         async with engine.begin() as connection:
             await connection.run_sync(C6Proposal.__table__.create, checkfirst=True)
             await connection.run_sync(C6ProposalTracking.__table__.create, checkfirst=True)
+            if connection.dialect.name == "postgresql":
+                await connection.execute(text("ALTER TABLE c6_proposal_tracking ADD COLUMN IF NOT EXISTS cpf_encrypted TEXT"))
+            else:
+                columns = await connection.run_sync(lambda conn: inspect(conn).get_columns("c6_proposal_tracking"))
+                if not any(column["name"] == "cpf_encrypted" for column in columns):
+                    await connection.execute(text("ALTER TABLE c6_proposal_tracking ADD COLUMN cpf_encrypted TEXT"))
     except Exception as e:
         print(f"[WARN] Could not check/create c6_proposals table at startup: {e}")
     

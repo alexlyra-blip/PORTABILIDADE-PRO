@@ -1066,6 +1066,7 @@ class C6ProposalTracking(Base):
     search_name = Column(String(150))
     cpf_digest = Column(String(64), index=True)
     cpf_suffix = Column(String(4))
+    cpf_encrypted = Column(Text)
     bank_situation = Column(Text)
     bank_activity = Column(Text)
     formalization_status = Column(Text)

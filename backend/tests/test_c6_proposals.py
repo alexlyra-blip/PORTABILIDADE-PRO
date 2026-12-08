@@ -298,7 +298,12 @@ async def test_history_search_and_status_are_scoped_to_the_operator(client):
         matches = (await http.post("propostas/buscar", json={"busca": term})).json()
         assert [record["id"] for record in matches] == [preview["id"]]
         assert matches[0]["cpf_final"] == "4725"
-        assert "cpf" not in matches[0]
+        assert matches[0]["cpf"] == "529.982.247-25"
+
+    async with http.test_sessions() as db:
+        tracking = await db.get(C6ProposalTracking, preview["id"])
+        assert tracking.cpf_encrypted != "52998224725"
+        assert "52998224725" not in tracking.cpf_encrypted
 
     actor.id += 1
     before = len(calls)
@@ -335,6 +340,7 @@ async def test_legacy_proposal_becomes_searchable_after_bank_lookup(client):
     matches = (await http.post("propostas/buscar", json={"busca": "FICTICIO"})).json()
     assert matches[0]["numero"] == number
     assert matches[0]["situacao_banco"] == "Aguarda Formalização"
+    assert matches[0]["cpf"] == "529.982.247-25"
 
 
 @pytest.mark.asyncio
@@ -458,3 +464,42 @@ async def test_c6_married_customer_requires_spouse_and_submits_name(client):
     })
     assert response.json()["status"] == "enviada"
     assert calls[-1][3]["json"]["client"]["spouses_name"] == "Nome Fictício"
+
+
+@pytest.mark.asyncio
+async def test_history_filters_combine_search_pagination_and_bank_statuses(client):
+    http, _, actor, credential = client
+    account = c6.account_key(C6ProposalService(credential))
+    cases = [
+        ("90000111", "recusada", None, "Pessoa A"),
+        ("90000222", "enviada", "Aguarda Formalização", "Pessoa B"),
+        ("90000333", "enviada", "Análise aprovada", "Pessoa C"),
+        ("90000444", "enviada", "Proposta Reprovada", "Pessoa D"),
+        ("90000555", "em_verificacao", None, "Pessoa E"),
+    ]
+    async with http.test_sessions() as db:
+        for number, status, bank, name in cases:
+            record_id = str(uuid4())
+            db.add(C6Proposal(
+                id=record_id, user_id=actor.id, account_key=account, input_key=record_id, status=status,
+                offers=[], proposal_number=number, covenant_group="INSS", operation_type="NOVA",
+                expires_at=datetime.utcnow(),
+            ))
+            db.add(C6ProposalTracking(proposal_id=record_id, bank_situation=bank, **c6.tracking_identity(name, None)))
+        await db.commit()
+
+    async def numbers(**filters):
+        response = await http.post("propostas/buscar", json=filters)
+        assert response.status_code == 200
+        return {record["numero"] for record in response.json()}
+
+    assert await numbers(filtro="recusadas") == {"90000111", "90000444"}
+    assert await numbers(filtro="pendentes") == {"90000222", "90000555"}
+    assert await numbers(filtro="recusadas", busca="Pessoa D", limite=1) == {"90000444"}
+    assert await numbers(situacao_banco="Análise aprovada") == {"90000333"}
+    statuses = (await http.get("propostas/situacoes")).json()
+    assert set(statuses) == {"Aguarda Formalização", "Análise aprovada", "Proposta Reprovada"}
+
+    actor.id += 1
+    assert (await http.get("propostas/situacoes")).json() == []
+    assert await numbers(filtro="recusadas") == set()
