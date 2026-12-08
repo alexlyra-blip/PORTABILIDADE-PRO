@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import PageHeader from "@/components/PageHeader";
 import { api } from "@/utils/api";
 import { inssSpecies } from "@/utils/inssSpecies";
-import { groups, initial, inssTerms, siapeTerms, toProposal } from "./fields";
+import { groups, initial, inssTerms, siapeTerms, toProposal, padCustomerCpf, isValidCustomerCpf } from "./fields";
 import C6History from "./History";
 import upags from "./upags.json";
 
@@ -16,6 +16,7 @@ const secondary = "rounded-lg border border-slate-300 px-4 py-2 font-semibold da
 const endpoint = "/c6/propostas";
 const money = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" });
 
+const customerCpfField = "client.tax_identifier";
 const cepField = "client.address.zip_code";
 const addressFields = ["street", "neighborhood", "city", "federation_unit"];
 const emailPattern = String.raw`[^\s@]+@[^\s@]+\.[^\s@]+`;
@@ -74,6 +75,8 @@ export default function C6ProposalsPage() {
   const [agencySearch, setAgencySearch] = useState("");
   const [cepStatus, setCepStatus] = useState("");
   const [emailVisited, setEmailVisited] = useState(false);
+  const [cpfVisited, setCpfVisited] = useState(false);
+  const cpfInput = useRef(null);
   const [manual, setManual] = useState(null);
   const [rows, setRows] = useState([]);
   const [busy, setBusy] = useState("");
@@ -119,6 +122,7 @@ export default function C6ProposalsPage() {
   const agencyOptions = (upags[values.covenant_group] || [])
     .filter(([code, name]) => code === values.public_agency || searchKey(`${code} ${name}`).includes(searchKey(agencySearch.trim())))
     .map(([code, name]) => [code, `${code} · ${name}`]);
+  const cpfInvalid = cpfVisited && !!values[customerCpfField] && !isValidCustomerCpf(values[customerCpfField]);
   const emailInvalid = emailVisited && !!values["client.email"] && !emailRegex.test(values["client.email"]);
   const visibleGroups = groups.filter(([title]) => {
     if (title === "Conta de recebimento do benefício") return isInss;
@@ -180,8 +184,15 @@ export default function C6ProposalsPage() {
 
   function simulateManual(event) {
     event.preventDefault();
+    const cpf = padCustomerCpf(values[customerCpfField] || "");
+    setCpfVisited(true);
+    setValues((current) => ({ ...current, [customerCpfField]: cpf }));
+    if (!isValidCustomerCpf(cpf)) {
+      cpfInput.current?.focus();
+      return;
+    }
     setManual(null);
-    run("Simulando no C6…", async () => setManual(await simulate(toProposal(values, visibleGroups))));
+    run("Simulando no C6…", async () => setManual(await simulate(toProposal({ ...values, [customerCpfField]: cpf }, visibleGroups))));
   }
 
   function updateRow(line, patch) {
@@ -254,14 +265,21 @@ export default function C6ProposalsPage() {
                             })}
                           </select> : <input {...props}
                             type={type === "optional-date" ? "date" : ["date", "email"].includes(type) ? type : "text"}
-                            inputMode={digits || type === "currency" ? "numeric" : type === "money" ? "decimal" : undefined}
+                            ref={type === "cpf" ? cpfInput : undefined}
+                            inputMode={digits || type === "currency" || type === "cpf" ? "numeric" : type === "money" ? "decimal" : undefined}
                             pattern={type === "email" ? emailPattern : type === "phone" ? "9[0-9]{8}" : digits ? `[0-9]{${digits}}` : undefined}
                             placeholder={({ ddd: "Ex. 81", phone: "9 dígitos, sem DDD", cep: "8 dígitos", currency: "R$ 0,00" })[type]}
-                            aria-invalid={type === "email" && emailInvalid ? true : undefined}
-                            aria-describedby={type === "email" && emailInvalid ? "c6-email-error" : type === "cep" ? "c6-cep-status" : undefined}
-                            onBlur={type === "email" ? () => setEmailVisited(true) : undefined}
+                            aria-invalid={(type === "email" && emailInvalid) || (type === "cpf" && cpfInvalid) || undefined}
+                            aria-describedby={type === "email" && emailInvalid ? "c6-email-error" : type === "cep" ? "c6-cep-status" : type === "cpf" && cpfInvalid ? "c6-cpf-error" : undefined}
+                            onBlur={type === "email" ? () => setEmailVisited(true) : type === "cpf" ? (event) => {
+                              const value = event.target.value;
+                              const padded = padCustomerCpf(value);
+                              if (padded !== value) change(path, padded);
+                              setCpfVisited(true);
+                            } : undefined}
                             onInvalid={type === "email" ? () => setEmailVisited(true) : undefined} />}
                         </label>
+                        {type === "cpf" && cpfInvalid && <p id="c6-cpf-error" role="alert" className="mt-1 text-sm text-red-700 dark:text-red-300">CPF inválido. Confira os 11 dígitos do CPF.</p>}
                         {type === "email" && emailInvalid && <p id="c6-email-error" className="mt-1 text-sm text-red-700 dark:text-red-300">Informe um e-mail válido, como nome@dominio.com.br.</p>}
                         {type === "cep" && <p id="c6-cep-status" role="status" className="mt-1 text-sm">{cepStatus}</p>}
                       </div>
