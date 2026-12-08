@@ -33,6 +33,11 @@ const labels = {
   em_verificacao: "Retorno inconclusivo · confirme no C6 antes de repetir",
 };
 
+function confirmedReceipt(result) {
+  if (result.status !== "enviada" || !result.numero) return null;
+  return { status: result.status, numero: result.numero };
+}
+
 function SubmissionResult({ result }) {
   return (
     <div role="status" className="mt-3 space-y-1">
@@ -100,6 +105,9 @@ export default function C6ProposalsPage() {
   const [cpfVisited, setCpfVisited] = useState(false);
   const cpfInput = useRef(null);
   const [manual, setManual] = useState(null);
+  const [receipt, setReceipt] = useState(null);
+  const receiptHeading = useRef(null);
+  const manualForm = useRef(null);
   const [rows, setRows] = useState([]);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
@@ -111,6 +119,10 @@ export default function C6ProposalsPage() {
       .then(setAvailability)
       .catch((err) => { setAvailability(false); setError(err.message); });
   }, []);
+
+  useEffect(() => {
+    if (mode === "manual" && receipt) receiptHeading.current?.focus();
+  }, [mode, receipt]);
 
   const cep = values[cepField] || "";
   useEffect(() => {
@@ -228,6 +240,27 @@ export default function C6ProposalsPage() {
     run("Simulando no C6…", async () => setManual(await simulate(toProposal({ ...values, [customerCpfField]: cpf }, visibleGroups))));
   }
 
+  function finishManual(result) {
+    const confirmed = confirmedReceipt(result);
+    if (!confirmed) {
+      setManual((current) => current && { ...current, result });
+      return;
+    }
+    setValues(initial);
+    setRepresentative(false);
+    setAgencySearch("");
+    setCepStatus("");
+    setEmailVisited(false);
+    setCpfVisited(false);
+    setManual(null);
+    setReceipt(confirmed);
+  }
+
+  function startNewProposal() {
+    setReceipt(null);
+    requestAnimationFrame(() => manualForm.current?.querySelector("select")?.focus());
+  }
+
   function updateRow(line, patch) {
     setRows((current) => current.map((row) => row.linha === line ? { ...row, ...patch } : row));
   }
@@ -257,8 +290,17 @@ export default function C6ProposalsPage() {
               className={mode === key ? button : secondary} onClick={() => selectMode(key)}>{label}</button>
           ))}
         </nav>
-        {mode === "manual" && <>
-          <form onSubmit={simulateManual} className="space-y-4">
+        {mode === "manual" && receipt && (
+          <section className={panel} aria-labelledby="c6-proposal-receipt">
+            <h2 id="c6-proposal-receipt" ref={receiptHeading} tabIndex={-1} className="text-xl font-bold">
+              Proposta enviada
+            </h2>
+            <SubmissionResult result={receipt} />
+            <button type="button" className={button + " mt-4"} onClick={startNewProposal}>Nova proposta</button>
+          </section>
+        )}
+        {mode === "manual" && !receipt && <>
+          <form ref={manualForm} onSubmit={simulateManual} className="space-y-4">
             {visibleGroups.map(([title, fields]) => (
               <fieldset key={title} disabled={!!busy} className={panel}>
                 <legend className="px-2 text-lg font-bold">{title}</legend>
@@ -338,7 +380,7 @@ export default function C6ProposalsPage() {
               <button className={button + " mt-3"} disabled={!!busy || manual.selected === null}
                 onClick={() => run("Enviando proposta…", async () => {
                   const result = await submit(manual);
-                  setManual({ ...manual, result });
+                  finishManual(result);
                 })}>Confirmar e enviar proposta</button>}
           </div>}
         </>}
@@ -407,7 +449,15 @@ export default function C6ProposalsPage() {
               for (const row of pending) {
                 setBusy(`Enviando linha ${row.linha} ao C6…`);
                 try {
-                  updateRow(row.linha, { result: await submit(row), error: "" });
+                  const result = await submit(row);
+                  const confirmed = confirmedReceipt(result);
+                  if (confirmed) {
+                    setRows((current) => current.map((item) => item.linha === row.linha
+                      ? { linha: item.linha, result: confirmed }
+                      : item));
+                  } else {
+                    updateRow(row.linha, { result, error: "" });
+                  }
                 } catch (err) {
                   updateRow(row.linha, { error: err.message, checked: false });
                 }
