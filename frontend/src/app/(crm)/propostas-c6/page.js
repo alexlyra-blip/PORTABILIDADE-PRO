@@ -5,7 +5,8 @@ import { useEffect, useRef, useState } from "react";
 import PageHeader from "@/components/PageHeader";
 import { api } from "@/utils/api";
 import { inssSpecies } from "@/utils/inssSpecies";
-import { agreements, groups, initial, inssTerms, siapeTerms, toProposal } from "./fields";
+import { groups, initial, inssTerms, siapeTerms, toProposal } from "./fields";
+import C6History from "./History";
 import upags from "./upags.json";
 
 const panel = "rounded-2xl border border-slate-200 bg-white p-5 dark:border-white/10 dark:bg-slate-900";
@@ -75,8 +76,6 @@ export default function C6ProposalsPage() {
   const [emailVisited, setEmailVisited] = useState(false);
   const [manual, setManual] = useState(null);
   const [rows, setRows] = useState([]);
-  const [history, setHistory] = useState([]);
-  const [followUp, setFollowUp] = useState({});
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
@@ -193,7 +192,6 @@ export default function C6ProposalsPage() {
     setMode(next);
     setError("");
     setMessage("");
-    if (next === "historico") run("Carregando histórico…", async () => setHistory(await api.get(endpoint)));
   }
 
   const pending = rows.filter((row) => row.ofertas && row.selected !== null && row.checked && !row.result);
@@ -362,27 +360,7 @@ export default function C6ProposalsPage() {
               setMessage("Envio concluído. Confira o resultado de cada linha.");
             })}>Confirmar envio de {pending.length} {pending.length === 1 ? "proposta" : "propostas"}</button>}
         </section>}
-        {mode === "historico" && <section className={panel + " space-y-3"}>
-          <button className={secondary} disabled={!!busy} onClick={() => selectMode("historico")}>Atualizar histórico</button>
-          {!history.length && !busy && <p>Nenhum envio registrado.</p>}
-          {history.map((record) => (
-            <article key={record.id} className="rounded-lg border border-slate-300 p-4 dark:border-slate-700">
-              <p className="font-semibold">{labels[record.status]} {record.numero && `· Nº ${record.numero}`}</p>
-              <p>{agreements.find(([key]) => key === record.convenio)?.[1]} · {new Date(record.criada_em).toLocaleString("pt-BR")}</p>
-              {record.numero && <button className={secondary + " mt-2"} disabled={!!busy}
-                onClick={() => run("Consultando proposta…", async () => {
-                  const result = await api.get(`${endpoint}/${record.id}/acompanhamento`);
-                  setFollowUp((current) => ({ ...current, [record.id]: result }));
-                })}>Consultar situação e formalização</button>}
-              {followUp[record.id] && <div className="mt-2">
-                <p>{[followUp[record.id].situation, followUp[record.id].current_activity_description, followUp[record.id].formalization_status].filter(Boolean).join(" · ")}</p>
-                {followUp[record.id].link
-                  ? <a href={followUp[record.id].link} target="_blank" rel="noreferrer" className="underline">Abrir link de formalização</a>
-                  : <p>O C6 ainda não disponibilizou um link ativo.</p>}
-              </div>}
-            </article>
-          ))}
-        </section>}
+        {mode === "historico" && <C6History />}
       </>}
     </div>
   );

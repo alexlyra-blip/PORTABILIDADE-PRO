@@ -139,9 +139,10 @@ async def startup_event():
         print(f"[WARN] Could not check/create system_settings table at startup: {e}")
 
     try:
-        from app.models.sqlalchemy_models import C6Proposal
+        from app.models.sqlalchemy_models import C6Proposal, C6ProposalTracking
         async with engine.begin() as connection:
             await connection.run_sync(C6Proposal.__table__.create, checkfirst=True)
+            await connection.run_sync(C6ProposalTracking.__table__.create, checkfirst=True)
     except Exception as e:
         print(f"[WARN] Could not check/create c6_proposals table at startup: {e}")
     
