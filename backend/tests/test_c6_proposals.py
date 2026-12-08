@@ -187,6 +187,7 @@ async def test_xlsx_import_validates_rows_without_calling_bank(client):
                 sheet.cell(number, header.column, value)
 
     valid = sample()
+    valid["client"]["tax_identifier"] = 1234567890
     valid.pop("payment")
     write_row(2, valid)
     invalid = sample()
@@ -198,6 +199,7 @@ async def test_xlsx_import_validates_rows_without_calling_bank(client):
     first, second = response.json()
     assert first["linha"] == 2
     assert first["proposta"]["payment"]["account_number"] == "000123"
+    assert first["proposta"]["client"]["tax_identifier"] == "01234567890"
     assert second["linha"] == 3
     assert "CPF inválido" in second["erros"][0]
     assert calls == []
@@ -332,3 +334,71 @@ async def test_legacy_proposal_becomes_searchable_after_bank_lookup(client):
     matches = (await http.post("propostas/buscar", json={"busca": "FICTICIO"})).json()
     assert matches[0]["numero"] == number
     assert matches[0]["situacao_banco"] == "Aguarda Formalização"
+
+
+@pytest.mark.asyncio
+async def test_customer_cpf_is_padded_before_c6_and_invalid_values_are_rejected(client):
+    http, calls, _, _ = client
+    proposal = sample()
+    for invalid in ("1234567891", "000", "012345678901", "A1234567890"):
+        proposal["client"]["tax_identifier"] = invalid
+        response = await http.post("propostas/simular", json=proposal)
+        assert response.status_code == 422
+        assert "CPF inválido" in response.json()["detail"][0]
+    assert not calls
+
+    proposal["client"]["tax_identifier"] = "1234567890"
+    response = await http.post("propostas/simular", json=proposal)
+    assert response.status_code == 200
+    assert calls[-1][3]["json"]["client"]["tax_identifier"] == "012.345.678-90"
+
+
+@pytest.mark.asyncio
+async def test_c6_reports_authentication_failure_without_sending(client, monkeypatch):
+    http, calls, _, _ = client
+    proposal = sample()
+    preview = (await http.post("propostas/simular", json=proposal)).json()
+
+    async def refused(self):
+        raise c6.C6BankError("Mensagem interna do banco", status_code=401)
+
+    original = C6ProposalService.autenticar
+    monkeypatch.setattr(C6ProposalService, "autenticar", refused)
+    request = {"preview_id": preview["id"], "offer_index": 0, "proposal": proposal}
+    result = await http.post("propostas/enviar", json=request)
+    assert result.status_code == 502
+    assert "recusou a autenticação" in result.json()["detail"]
+    assert "HTTP C6 401" in result.json()["detail"]
+    assert preview["id"] in result.json()["detail"]
+    assert "Mensagem interna" not in result.json()["detail"]
+    assert not any(path == "proposal" and method == "POST" for method, path, *_ in calls)
+
+    monkeypatch.setattr(C6ProposalService, "autenticar", original)
+    assert (await http.post("propostas/enviar", json=request)).json()["status"] == "enviada"
+
+
+@pytest.mark.asyncio
+async def test_c6_returns_validation_and_keeps_unconfirmed_submissions(client, monkeypatch):
+    http, _, _, _ = client
+    proposal = sample()
+    preview = (await http.post("propostas/simular", json=proposal)).json()
+
+    async def refused(self, *args):
+        raise c6.C6BankError("Dados recusados", status_code=422, code="INVALID_DATA")
+
+    monkeypatch.setattr(C6ProposalService, "submit", refused)
+    result = await http.post("propostas/enviar", json={"preview_id": preview["id"], "offer_index": 0, "proposal": proposal})
+    assert result.status_code == 422
+    assert "HTTP C6 422 · código INVALID_DATA" in result.json()["detail"]
+
+    async def unavailable(self, *args):
+        raise c6.C6BankError("Gateway indisponível", status_code=502)
+
+    monkeypatch.setattr(C6ProposalService, "submit", unavailable)
+    preview = (await http.post("propostas/simular", json=proposal)).json()
+    request = {"preview_id": preview["id"], "offer_index": 0, "proposal": proposal}
+    result = await http.post("propostas/enviar", json=request)
+    assert result.json()["status"] == "em_verificacao"
+    assert result.json()["referencia"] == preview["id"]
+    assert "Confira o histórico" in result.json()["aviso"]
+    assert (await http.post("propostas/enviar", json=request)).json()["status"] == "em_verificacao"

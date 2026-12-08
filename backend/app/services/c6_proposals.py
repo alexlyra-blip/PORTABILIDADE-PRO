@@ -74,8 +74,18 @@ class Representative(Input):
     expiration_date: date = date(2079, 12, 12)
 
 
+def normalize_customer_cpf(value: str) -> str:
+    digits = value.strip().replace(".", "").replace("-", "")
+    if not digits.isascii() or not digits.isdigit() or len(digits) > 11:
+        raise ValueError("CPF inválido.")
+    return normalize_cpf(digits.zfill(11))
+
+
+CustomerCPF = Annotated[str, AfterValidator(normalize_customer_cpf)]
+
+
 class Customer(Input):
-    tax_identifier: CPF
+    tax_identifier: CustomerCPF
     name: Text
     document_type: Literal["RG", "RNE", "CTPS", "CNH", "CR", "NaoDefinido"]
     document_number: Text

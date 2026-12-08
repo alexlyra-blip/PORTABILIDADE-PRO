@@ -36,7 +36,7 @@ export const groups = [
     ["refinancing_contracts", "Contratos C6 (separe com |)", "contracts"],
   ]],
   ["Dados do cliente", [
-    ["client.tax_identifier", "CPF"],
+    ["client.tax_identifier", "CPF", "cpf"],
     ["client.name", "Nome completo"],
     ["client.birth_date", "Nascimento", "date"],
     ["client.mother_name", "Nome da mãe"],
@@ -109,4 +109,25 @@ export function toProposal(values, fields) {
     proposal.payment = proposal.client.bank_data;
   }
   return proposal;
+}
+
+
+export function padCustomerCpf(value) {
+  const digits = value.trim().replace(/[.-]/g, "");
+  return /^[0-9]{1,11}$/.test(digits) ? digits.padStart(11, "0") : value;
+}
+
+export function isValidCustomerCpf(value) {
+  const digits = padCustomerCpf(value);
+  if (!/^[0-9]{11}$/.test(digits) || /^([0-9])\1{10}$/.test(digits)) return false;
+  return [9, 10].every((length) => {
+    const sum = Array.from(digits.slice(0, length))
+      .reduce((total, digit, index) => total + Number(digit) * (length + 1 - index), 0);
+    return Number(digits[length]) === sum * 10 % 11 % 10;
+  });
+}
+
+
+export function formatContactField(digits) {
+  return digits.length > 5 ? `${digits.slice(0, 5)}-${digits.slice(5)}` : digits;
 }

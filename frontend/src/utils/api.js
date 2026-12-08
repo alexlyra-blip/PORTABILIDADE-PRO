@@ -58,21 +58,27 @@ const handleResponse = async (response, endpoint, method) => {
 
   if (!response.ok) {
     let errorDetail = '';
+    let hasApiDetail = false;
+    const body = await response.text().catch(() => "");
     try {
-      const errorData = await response.json();
-      const rawDetail = errorData.detail || errorData.message || errorData;
-      errorDetail = typeof rawDetail === 'object' ? JSON.stringify(rawDetail) : rawDetail;
-    } catch (e) {
-      try {
-        errorDetail = await response.text();
-      } catch (textErr) {
-        errorDetail = response.statusText;
+      const errorData = JSON.parse(body);
+      const rawDetail = errorData?.detail ?? errorData?.message;
+      if (rawDetail != null && rawDetail !== '') {
+        errorDetail = typeof rawDetail === 'object' ? JSON.stringify(rawDetail) : String(rawDetail);
+        hasApiDetail = true;
+      } else {
+        errorDetail = JSON.stringify(errorData);
       }
+    } catch (_) {
+      // Proxies and load balancers may return HTML or an empty response.
+      if (response.status < 500 && body && !/^\s*</.test(body)) errorDetail = body.trim().slice(0, 300);
     }
-
-    const errorMessage = `Erro na API [${method}] ${endpoint}: ${response.status} ${response.statusText} - ${errorDetail}`;
-    console.error(errorMessage);
-    throw new Error(errorMessage);
+    const fallback = response.status >= 500 ? "Servidor indisponível ou sem resposta." : "Sem detalhes da API.";
+    const error = new Error(`Erro na API [${method}] ${endpoint}: ${response.status} - ${errorDetail || response.statusText || fallback}`);
+    error.status = response.status;
+    error.hasApiDetail = hasApiDetail;
+    console.error(error.message);
+    throw error;
   }
 
   return response.json();
