@@ -7,6 +7,7 @@ import { api } from "@/utils/api";
 import { Icons } from "@/components/Icons";
 import MercadoPagoFeeSimulator from "@/components/admin/MercadoPagoFeeSimulator";
 import PaymentManagementPanel from "@/components/admin/PaymentManagementPanel";
+import FinanceHistoryPagination, { useFinanceHistoryPagination } from "@/components/admin/FinanceHistoryPagination";
 import CardSaleFinancePanel from "@/components/admin/CardSaleFinancePanel";
 
 const initialForm = {
@@ -359,6 +360,8 @@ export default function FinanceiroPage() {
       (payment) => payment.status === filter
     );
   }, [payments, filter]);
+
+  const paymentHistory = useFinanceHistoryPagination(filteredPayments);
 
   const handleChange = (event) => {
     const { name, value } = event.target;
@@ -1750,9 +1753,10 @@ export default function FinanceiroPage() {
 
               <select
                 value={filter}
-                onChange={(event) =>
-                  setFilter(event.target.value)
-                }
+                onChange={(event) => {
+                  setFilter(event.target.value);
+                  paymentHistory.reset();
+                }}
                 className="rounded-xl border border-slate-200 px-3 py-2 text-sm font-medium outline-none"
               >
                 <option value="all">Todos</option>
@@ -1788,7 +1792,7 @@ export default function FinanceiroPage() {
                         Carregando cobranças...
                       </td>
                     </tr>
-                  ) : filteredPayments.length === 0 ? (
+                  ) : paymentHistory.items.length === 0 ? (
                     <tr>
                       <td
                         colSpan={6}
@@ -1798,7 +1802,7 @@ export default function FinanceiroPage() {
                       </td>
                     </tr>
                   ) : (
-                    filteredPayments.map((payment) => (
+                    paymentHistory.items.map((payment) => (
                       <tr
                         key={payment.id}
                         className="border-b border-slate-100 transition-all duration-200 hover:bg-gradient-to-r hover:from-blue-50/60 hover:to-violet-50/40"
@@ -1941,6 +1945,7 @@ export default function FinanceiroPage() {
                 </tbody>
               </table>
             </div>
+            {!loading && <FinanceHistoryPagination label="Paginação das cobranças" pagination={paymentHistory.pagination} />}
           </div>
         </div>
       </div>

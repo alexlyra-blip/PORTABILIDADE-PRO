@@ -6,6 +6,7 @@ import {
 } from "react";
 
 import { api } from "@/utils/api";
+import FinanceHistoryPagination, { useFinanceHistoryPagination } from "@/components/admin/FinanceHistoryPagination";
 import { openPremiumPaymentReceipt } from "@/components/admin/PremiumPaymentReceipt";
 
 type FinanceStatus =
@@ -341,6 +342,8 @@ export default function CardSaleFinancePanel({
       filter,
     ]);
 
+
+  const saleHistory = useFinanceHistoryPagination(filtered);
 
   const counts =
     useMemo(() => {
@@ -1712,13 +1715,10 @@ export default function CardSaleFinancePanel({
                 valueFilter
               )}
               type="button"
-              onClick={() =>
-                setFilter(
-                  String(
-                    valueFilter
-                  )
-                )
-              }
+              onClick={() => {
+                setFilter(String(valueFilter));
+                saleHistory.reset();
+              }}
               className={
                 "rounded-2xl border " +
                 "p-4 text-left " +
@@ -1819,7 +1819,7 @@ export default function CardSaleFinancePanel({
             "
           >
 
-            {filtered.length === 0 ? (
+            {saleHistory.items.length === 0 ? (
               <tr>
                 <td
                   colSpan={7}
@@ -1834,7 +1834,7 @@ export default function CardSaleFinancePanel({
                 </td>
               </tr>
             ) : (
-              filtered.map(
+              saleHistory.items.map(
                 (sale) => {
 
                   const reference =
@@ -2461,6 +2461,8 @@ export default function CardSaleFinancePanel({
           ?? sales.length}
       </div>
 
+
+      <FinanceHistoryPagination label="Paginação das vendas no cartão" pagination={saleHistory.pagination} />
 
       {/* CARD_SALE_SALE_CENTER_MODAL_V1 */}
       {saleCenter && (
