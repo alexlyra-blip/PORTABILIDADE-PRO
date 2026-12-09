@@ -4,6 +4,7 @@ from datetime import datetime
 from decimal import Decimal, InvalidOperation
 
 from app.services.consultas.margin_rules import is_active_record
+from app.utils.multicorban_address import residential_address
 from app.utils.bank_catalog import resolve_bank_info
 
 
@@ -52,8 +53,7 @@ def proposal_options(payload, cpf, convenio):
         nb = field(person, "Beneficio" if inss else "Matricula") or field(raw, "Beneficio" if inss else "Matricula")
         if not nb or nb in options or (inss and not is_active_record(person)):
             continue
-        address = person.get("Endereco") or raw.get("Endereco")
-        address = address if isinstance(address, dict) else person
+        address = residential_address(raw, person)
         bank = person.get("DadosBancarios") or raw.get("DadosBancarios") or {}
         finance = person.get("ResumoFinanceiro") or raw.get("ResumoFinanceiro") or {}
         bank = bank if isinstance(bank, dict) else {}
@@ -65,7 +65,6 @@ def proposal_options(payload, cpf, convenio):
                 phones.extend(value if isinstance(value, list) else [value])
         ddd, phone = mobile(phones)
         rg = field(person, "RG", "Rg") or field(raw, "RG")
-        cep = re.sub(r"\D", "", field(address, "CEP", "Cep"))
         customer = {
             "name": field(person, "Nome", "NOME"),
             "birth_date": iso_date(field(person, "DataNascimento", "DATA_NASCIMENTO")),
@@ -82,7 +81,7 @@ def proposal_options(payload, cpf, convenio):
             "spouses_name": field(person, "NomeConjuge"),
             "email": field(person, "Email", "EMAIL"),
             "mobile_phone_area_code": ddd, "mobile_phone_number": phone,
-            "address.zip_code": cep if len(cep) == 8 else "",
+            "address.zip_code": address["CEP"],
             "address.street": field(address, "Logradouro", "Endereco"),
             "address.number": field(address, "Numero", "NumeroEndereco"),
             "address.neighborhood": field(address, "Bairro"),

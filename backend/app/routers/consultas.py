@@ -413,6 +413,11 @@ async def _execute_cpf_query_flow(
             try:
                 dados_json = json.loads(cache_json)
 
+                if provider_type == "multicorban" and (
+                    not dados_json.get("_endereco_multicorban_normalizado")
+                    or str(dados_json.get("convenio") or "INSS").upper() != str(convenio or "INSS").upper()
+                ):
+                    raise ValueError("Renovar consulta para obter o endereço do convênio solicitado.")
                 if dados_json.get("_cache_version") != CONSULTA_CPF_CACHE_VERSION:
                     raise ValueError(
                         "Cache antigo ignorado para atualizar valores dos contratos."
@@ -815,6 +820,7 @@ async def _execute_cpf_query_flow(
     # Portanto, somente INSS pode ser persistido nela.
     if use_persistent_cache:
         resultado_dict = multi_response.model_dump(mode="json")
+        resultado_dict["_endereco_multicorban_normalizado"] = provider_type == "multicorban"
         resultado_dict["_cache_version"] = CONSULTA_CPF_CACHE_VERSION
         dados_str = json.dumps(resultado_dict)
 
@@ -1041,6 +1047,7 @@ async def _execute_beneficio_query_flow(
     # Cache opcional por CPF caso o retorno contenha CPF válido de 11 dígitos
     if len(cliente_cpf) == 11:
         resultado_dict = multi_response.model_dump(mode="json")
+        resultado_dict["_endereco_multicorban_normalizado"] = provider_type == "multicorban"
         resultado_dict["_cache_version"] = CONSULTA_CPF_CACHE_VERSION
         dados_str = json.dumps(resultado_dict)
 
