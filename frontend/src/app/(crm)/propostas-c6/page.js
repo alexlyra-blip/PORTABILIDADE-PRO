@@ -125,6 +125,14 @@ function clearBenefit(values) {
     !key.startsWith("client.bank_data.") && !key.startsWith("payment.") && key !== "client.income_amount"));
 }
 
+function replaceCustomerAddress(values, customer) {
+  const next = { ...values };
+  for (const key of Object.keys(next)) {
+    if (key.startsWith("client.address.")) delete next[key];
+  }
+  return { ...next, ...customer };
+}
+
 function applyBenefit(values, option) {
   const next = { ...clearBenefit(values), ...option.beneficio };
   if (next["client.income_amount"]) next["client.income_amount"] = money.format(Number(next["client.income_amount"]));
@@ -239,7 +247,7 @@ export default function C6ProposalsPage() {
       setManual(null);
       setValues((previous) => {
         if (!beneficios.length) return previous;
-        const next = { ...clearBenefit(previous), ...beneficios[0].cliente, [customerCpfField]: cpf };
+        const next = { ...replaceCustomerAddress(clearBenefit(previous), beneficios[0].cliente), [customerCpfField]: cpf };
         return beneficios.length === 1 ? applyBenefit(next, beneficios[0]) : next;
       });
       setMessage(beneficios.length ? "Confira os dados retornados e complete os campos em branco."
@@ -250,7 +258,7 @@ export default function C6ProposalsPage() {
   function selectBenefit(nb) {
     const option = options.find((item) => item.numero === nb);
     setSelectedNb(nb);
-    setValues((previous) => option ? applyBenefit({ ...previous, ...option.cliente }, option) : clearBenefit(previous));
+    setValues((previous) => option ? applyBenefit(replaceCustomerAddress(previous, option.cliente), option) : clearBenefit(replaceCustomerAddress(previous, {})));
     setManual(null);
   }
 

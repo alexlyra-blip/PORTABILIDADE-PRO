@@ -4,6 +4,9 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from typing import Any, Dict, Iterable, List
 
 
+from app.utils.multicorban_address import residential_address
+
+
 SIAPE_DEBT_RATE_PERCENT = Decimal("1.50")
 SIAPE_DEBT_RATE = Decimal("0.015")
 MONEY_QUANTIZER = Decimal("0.01")
@@ -177,7 +180,7 @@ def build_address(address_data: Any) -> str:
         parts.append(city_state)
 
     if zip_code:
-        parts.append(f"CEP: {zip_code}")
+        parts.append(f"CEP: {zip_code[:5]}-{zip_code[5:]}")
 
     return ", ".join(parts)
 
@@ -216,11 +219,7 @@ def normalize_siape_response(raw: Dict[str, Any]) -> Dict[str, Any]:
         or {}
     )
 
-    endereco_data = (
-        cadastro.get("Endereco")
-        or raw.get("Endereco")
-        or {}
-    )
+    endereco_data = residential_address(raw, cadastro)
 
     telefone_data = (
         cadastro.get("Telefone")

@@ -5,8 +5,9 @@ from datetime import datetime
 
 from app.services.consultas.base_provider import ConsultaBeneficioProvider
 from app.services.consultas.margin_rules import recalculate_benefit_margins
-from app.services.consultas.siape_normalizer import is_siape_response, normalize_siape_response
+from app.services.consultas.siape_normalizer import build_address, is_siape_response, normalize_siape_response
 from app.services.multicorban_service import MultiCorbanService
+from app.utils.multicorban_address import residential_address
 from app.utils.bank_catalog import resolve_bank_info
 
 logger = logging.getLogger("multicorban_provider")
@@ -396,22 +397,7 @@ class MultiCorbanProvider(ConsultaBeneficioProvider):
                 diff_calc = 0.0
             margem_livre = diff_calc
 
-        endereco_partes = []
-        if beneficiario.get("Endereco"):
-            endereco_partes.append(safe_str(beneficiario.get("Endereco")))
-        if beneficiario.get("Bairro"):
-            endereco_partes.append(safe_str(beneficiario.get("Bairro")))
-        if beneficiario.get("Cidade") or beneficiario.get("UFBeneficio") or beneficiario.get("UF"):
-            cidade_uf = []
-            if beneficiario.get("Cidade"):
-                cidade_uf.append(safe_str(beneficiario.get("Cidade")))
-            uf_val = beneficiario.get("UFBeneficio") or beneficiario.get("UF")
-            if uf_val:
-                cidade_uf.append(safe_str(uf_val))
-            endereco_partes.append(" / ".join(cidade_uf))
-        if beneficiario.get("CEP"):
-            endereco_partes.append(f"CEP: {safe_str(beneficiario.get('CEP'))}")
-        endereco_completo = ", ".join(endereco_partes) if endereco_partes else ""
+        endereco_completo = build_address(residential_address(raw, beneficiario))
 
         emprestimos = []
         for emp in emprestimos_list:
