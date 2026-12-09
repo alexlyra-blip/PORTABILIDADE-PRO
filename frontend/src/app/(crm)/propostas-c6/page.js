@@ -119,11 +119,27 @@ async function downloadTemplate() {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+function clearBenefit(values) {
+  return Object.fromEntries(Object.entries(values).filter(([key]) =>
+    !key.startsWith("client.professional_data.") && !key.startsWith("client.benefit_data.") &&
+    !key.startsWith("client.bank_data.") && !key.startsWith("payment.") && key !== "client.income_amount"));
+}
+
+function applyBenefit(values, option) {
+  const next = { ...clearBenefit(values), ...option.beneficio };
+  if (next["client.income_amount"]) next["client.income_amount"] = money.format(Number(next["client.income_amount"]));
+  return next;
+}
+
 export default function C6ProposalsPage() {
   const [mode, setMode] = useState("manual");
   const [values, setValues] = useState(initial);
   const [representative, setRepresentative] = useState(false);
   const [availability, setAvailability] = useState(null);
+  const [connected, setConnected] = useState(null);
+  const checking = useRef(false);
+  const [options, setOptions] = useState([]);
+  const [selectedNb, setSelectedNb] = useState("");
   const [agencySearch, setAgencySearch] = useState("");
   const [cepStatus, setCepStatus] = useState("");
   const [emailVisited, setEmailVisited] = useState(false);
@@ -140,11 +156,24 @@ export default function C6ProposalsPage() {
   const [message, setMessage] = useState("");
   const lock = useRef(false);
 
-  useEffect(() => {
-    api.get("/c6/disponibilidade")
-      .then(setAvailability)
-      .catch((err) => { setAvailability(false); setError(err.message); });
-  }, []);
+  async function verifyConnection() {
+    if (checking.current) return;
+    checking.current = true;
+    setConnected(null);
+    try {
+      const status = await api.get("/c6/disponibilidade");
+      setAvailability(status);
+      const result = await api.post("/bank-credentials/C6/test", {});
+      setConnected(result?.status === "connected");
+    } catch {
+      setConnected(false);
+      setAvailability((previous) => previous ?? false);
+    } finally {
+      checking.current = false;
+    }
+  }
+
+  useEffect(() => { verifyConnection(); }, []);
 
   useEffect(() => {
     if (mode === "manual" && receipt) receiptHeading.current?.focus();
@@ -196,11 +225,51 @@ export default function C6ProposalsPage() {
     return true;
   })]);
 
+  function lookupCustomer() {
+    const cpf = padCustomerCpf(values[customerCpfField] || "");
+    setCpfVisited(true);
+    if (!isValidCustomerCpf(cpf)) {
+      cpfInput.current?.focus();
+      return;
+    }
+    run("Consultando o CPF na Multicorban…", async () => {
+      const { beneficios } = await api.post(`${endpoint}/consultar-cliente`, { cpf, convenio: isInss ? "INSS" : "SIAPE" });
+      setOptions(beneficios);
+      setSelectedNb(beneficios.length === 1 ? beneficios[0].numero : "");
+      setManual(null);
+      setValues((previous) => {
+        if (!beneficios.length) return previous;
+        const next = { ...clearBenefit(previous), ...beneficios[0].cliente, [customerCpfField]: cpf };
+        return beneficios.length === 1 ? applyBenefit(next, beneficios[0]) : next;
+      });
+      setMessage(beneficios.length ? "Confira os dados retornados e complete os campos em branco."
+        : "Nenhum vínculo encontrado para este CPF. Você pode continuar a digitação manual.");
+    });
+  }
+
+  function selectBenefit(nb) {
+    const option = options.find((item) => item.numero === nb);
+    setSelectedNb(nb);
+    setValues((previous) => option ? applyBenefit({ ...previous, ...option.cliente }, option) : clearBenefit(previous));
+    setManual(null);
+  }
+
   function change(path, value) {
+    const changingCustomer = path === customerCpfField && isValidCustomerCpf(values[customerCpfField] || "") &&
+      padCustomerCpf(value) !== padCustomerCpf(values[customerCpfField]);
+    const changingAgreement = path === "covenant_group" && options.length > 0;
+    if (changingCustomer || changingAgreement) {
+      setOptions([]);
+      setSelectedNb("");
+    }
+    if (changingCustomer) setRepresentative(false);
     if (path === "covenant_group") setAgencySearch("");
     if (path === cepField) setCepStatus("");
     setValues((previous) => {
-      const next = { ...previous, [path]: value };
+      const base = changingCustomer
+        ? Object.fromEntries(Object.entries(previous).filter(([key]) => !key.startsWith("client.") && !key.startsWith("payment.")))
+        : changingAgreement ? clearBenefit(previous) : previous;
+      const next = { ...base, [path]: value };
       if (path === "covenant_group") {
         next.public_agency = value === "INSS" ? "000001" : "";
         next.installment_quantity = String(value === "INSS" ? inssTerms[0] : siapeTerms[0]);
@@ -273,6 +342,8 @@ export default function C6ProposalsPage() {
       return;
     }
     setValues(initial);
+    setOptions([]);
+    setSelectedNb("");
     setRepresentative(false);
     setAgencySearch("");
     setCepStatus("");
@@ -329,7 +400,13 @@ export default function C6ProposalsPage() {
   return (
     <div className="mx-auto max-w-[1300px] space-y-5 pb-12">
       <PageHeader title="Digitação" highlight="Propostas" subtitle="C6 Bank · Consignado INSS e SIAPE" />
-      {availability === null && <p role="status">Verificando credencial C6…</p>}
+      <div className="flex flex-wrap items-center gap-3">
+        <button type="button" disabled={connected === null || !!busy} onClick={verifyConnection}
+          title="Testar novamente a conexão com o C6"
+          className={`rounded-lg px-4 py-2 font-semibold text-white ${connected === null ? "bg-slate-600" : connected ? "bg-green-700" : "bg-red-700"}`}>
+          {connected === null ? "Verificando conexão C6…" : connected ? "C6 conectado" : "C6 desconectado · testar novamente"}
+        </button>
+      </div>
       {availability === false && <Link className={secondary} href="/credenciais-bancarias">Configurar credencial C6</Link>}
       {availability?.ativo && !availability.promotora_configurada && (
         <p>Informe o código da promotora em <Link className="underline" href="/credenciais-bancarias">Credenciais Bancárias</Link> antes de simular.</p>
@@ -412,6 +489,19 @@ export default function C6ProposalsPage() {
                             } : undefined}
                             onInvalid={type === "email" ? () => setEmailVisited(true) : undefined} />}
                         </label>
+                        {type === "cpf" && <>
+                          <button type="button" className={secondary + " mt-2"} onClick={lookupCustomer}>Consultar CPF na Multicorban</button>
+                          {options.length > 1 && <label className="mt-3 block text-sm font-semibold">
+                            {isInss ? "Escolha o benefício (NB)" : "Escolha a matrícula"}
+                            <select required className={control} value={selectedNb} onChange={(event) => selectBenefit(event.target.value)}>
+                              <option value="">Selecione entre os {options.length} vínculos</option>
+                              {options.map(({ numero, beneficio }) => {
+                                const species = inssSpecies.find((item) => item.value === beneficio["client.professional_data.benefit_type"]);
+                                return <option key={numero} value={numero}>{numero}{species ? " · " + species.label : ""}</option>;
+                              })}
+                            </select>
+                          </label>}
+                        </>}
                         {type === "cpf" && cpfInvalid && <p id="c6-cpf-error" role="alert" className="mt-1 text-sm text-red-700 dark:text-red-300">CPF inválido. Confira os 11 dígitos do CPF.</p>}
                         {type === "email" && emailInvalid && <p id="c6-email-error" className="mt-1 text-sm text-red-700 dark:text-red-300">Informe um e-mail válido, como nome@dominio.com.br.</p>}
                         {type === "cep" && <p id="c6-cep-status" role="status" className="mt-1 text-sm">{cepStatus}</p>}
