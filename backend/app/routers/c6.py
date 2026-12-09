@@ -423,7 +423,9 @@ def history_category():
         # Explicit accent folding also works on SQLite, whose lower() is ASCII-only.
         for char, replacement in (("Á", "a"), ("á", "a"), ("Ã", "a"), ("ã", "a")):
             value = func.replace(value, char, replacement)
-        return func.lower(func.trim(func.replace(value, "_", " ")))
+        for separator in ("_", "\u00a0", "\u202f", "\t", "\r", "\n"):
+            value = func.replace(value, separator, " ")
+        return func.lower(func.trim(value))
 
     situation = normalized(C6ProposalTracking.bank_situation)
     activity = normalized(C6ProposalTracking.bank_activity)
@@ -431,11 +433,16 @@ def history_category():
     rejected = or_(C6Proposal.status == "recusada", *(
         situation.contains(term) for term in ("recus", "reprov", "rejeit", "indefer", "reject", "denied")
     ))
-    paid = or_(
-        situation.in_(("pago", "paga", "paid", "proposta paga", "pagamento efetuado",
-                       "pagamento realizado", "pagamento confirmado")),
-        situation.startswith("pago ao cliente"), situation.startswith("paga ao cliente"),
-    )
+    def payment_confirmed(status):
+        return or_(
+            status.in_(("pago", "paga", "paid", "proposta paga", "pagamento efetuado",
+                        "pagamento realizado", "pagamento confirmado")),
+            status.startswith("pago ao cliente"), status.startswith("paga ao cliente"),
+        )
+
+    generic_pending = situation.in_(("", "pen", "pendente", "pending"))
+    paid = or_(payment_confirmed(situation),
+               and_(C6Proposal.status == "enviada", generic_pending, payment_confirmed(activity)))
     pending = or_(
         C6Proposal.status.in_(("enviando", "em_verificacao")),
         and_(C6Proposal.status == "enviada", situation == ""),
@@ -445,7 +452,6 @@ def history_category():
     )
     # C6 can return a generic pending code (PEN) with the actual stage
     # in current_activity_description, e.g. AGUARDA FORM DIG WEB.
-    generic_pending = situation.in_(("", "pen", "pendente", "pending"))
     formalization_pending = formalization.in_(
         ("pendente", "pending", "aguardando", "aguarda", "nao iniciado", "nao iniciada", "not started")
     )
@@ -465,7 +471,7 @@ def history_category():
              formalization.in_(("pendente", "pending")),
              or_(situation.startswith("em formaliza"), situation.startswith("formaliza"))),
     )
-    return case((rejected, "recusadas"), (paid, "pagas"),
+    return case((paid, "pagas"), (rejected, "recusadas"),
                 (awaiting_formalization, "aguardando_formalizacao"),
                 (pending, "pendentes"), else_="outras")
 

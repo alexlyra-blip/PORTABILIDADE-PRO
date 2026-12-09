@@ -620,10 +620,11 @@ async def test_history_c6_pen_and_abbreviated_formalization_activity(client):
         ("2", "PEN", "AGUARDA FORM DIG WEB", "AGUARDA SELFIE", "100.00"),
         ("3", "PEN", "AGUARDA PAGAMENTO", "NÃO INICIADO", "200.00"),
         ("4", " PEN ", None, None, "300.00"),
-        ("5", "PAGA", "AGUARDA FORM DIG WEB", "NÃO INICIADO", "400.00"),
+        ("5", "\u00a0PAGA\t", "AGUARDA FORM DIG WEB", "NÃO INICIADO", "400.00"),
         ("6", "Proposta reprovada", "AGUARDA FORM DIG WEB", "NÃO INICIADO", None),
         ("7", "PEN", None, "NÃO INICIADO", "500.00"),
         ("8", "Aguarda pagamento", "AGUARDA FORM DIG WEB", "NÃO INICIADO", "600.00"),
+        ("9", "PEN", "PAGA", None, "700.00"),
     ]
     when = datetime(2026, 12, 8, 22)
     async with http.test_sessions() as db:
@@ -647,7 +648,7 @@ async def test_history_c6_pen_and_abbreviated_formalization_activity(client):
     for category, expected in (
         ("aguardando_formalizacao", {"1", "2", "7"}),
         ("pendentes", {"1", "2", "3", "4", "7", "8"}),
-        ("pagas", {"5"}),
+        ("pagas", {"5", "9"}),
         ("recusadas", {"6"}),
     ):
         response = await http.post("propostas/buscar", json={"mes": "2026-12", "filtro": category})
@@ -657,8 +658,8 @@ async def test_history_c6_pen_and_abbreviated_formalization_activity(client):
     response = await http.get("propostas/resumo", params={"mes": "2026-12"})
     assert response.status_code == 200
     summary = response.json()
-    assert summary["total"]["quantidade"] == 8
+    assert summary["total"]["quantidade"] == 9
     assert summary["pendentes"] == {"quantidade": 6, "com_valor": 6, "valor_total": "6700.00"}
     assert summary["aguardando_formalizacao"] == {"quantidade": 3, "com_valor": 3, "valor_total": "5600.00"}
-    assert summary["pagas"]["quantidade"] == 1
+    assert summary["pagas"] == {"quantidade": 2, "com_valor": 2, "valor_total": "1100.00"}
     assert summary["recusadas"]["quantidade"] == 1
