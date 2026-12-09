@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { Icons } from "@/components/Icons";
 import { api } from "@/utils/api";
 import { agreements } from "./fields";
 import ProposalNumber from "./ProposalNumber";
@@ -27,6 +28,40 @@ const agreementLabel = (key) => agreements.find(([value]) => value === key)?.[1]
 const dateLabel = (value) => value?.slice(0, 10).split("-").reverse().join("/");
 const moneyLabel = (value) => value != null ? money.format(value) : null;
 const percentLabel = (value) => value != null ? `${String(value).replace(".", ",")}%` : null;
+
+const pendingTone = "bg-orange-100 text-orange-900 dark:bg-orange-950 dark:text-orange-200";
+const rejectedTone = "bg-red-100 text-red-900 dark:bg-red-950 dark:text-red-200";
+const statusTones = {
+  pagas: "bg-emerald-100 text-emerald-900 dark:bg-emerald-950 dark:text-emerald-200",
+  aguardando_formalizacao: pendingTone,
+  pendentes: pendingTone,
+  recusadas: rejectedTone,
+};
+
+function ProposalStatus({ record }) {
+  const bankStatus = record.situacao_banco?.trim();
+  const cancelled = /^(can|cancelad[ao])$/i.test(bankStatus || "");
+  const label = cancelled ? "Cancelada" : ({
+    pagas: "Pago",
+    aguardando_formalizacao: "Aguarda formalização",
+    pendentes: "Pendente",
+  })[record.categoria] || bankStatus || localStatuses[record.status];
+  if (!label) return null;
+
+  const tone = (cancelled ? rejectedTone : statusTones[record.categoria])
+    || "bg-slate-100 text-slate-800 dark:bg-slate-800 dark:text-slate-100";
+  return <span className={`inline-flex rounded-full px-2.5 py-1 text-sm font-bold ${tone}`}>{label}</span>;
+}
+
+function RefreshButton({ disabled, loading, onClick }) {
+  return (
+    <button type="button" disabled={disabled || loading} aria-busy={!!loading} onClick={onClick}
+      className="inline-flex items-center justify-center gap-2 rounded-xl border border-blue-200 bg-blue-50 px-4 py-2 font-semibold text-blue-800 shadow-sm transition enabled:hover:bg-blue-100 enabled:hover:shadow-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 disabled:opacity-60 dark:border-blue-800 dark:bg-blue-950 dark:text-blue-200 dark:enabled:hover:bg-blue-900">
+      <Icons.RefreshCw size={16} aria-hidden="true" className={loading ? "motion-safe:animate-spin" : ""} />
+      {loading ? "Atualizando…" : "Atualizar status"}
+    </button>
+  );
+}
 
 function Info({ items }) {
   return (
@@ -115,11 +150,11 @@ function Details({ record, onClose, onUpdate }) {
       <header className="mb-5 flex items-center justify-between gap-4">
         <h2 id="c6-history-title" className="text-xl font-bold">Detalhes da proposta{record.numero ? ` · ${record.numero}` : ""}</h2>
         <div className="flex flex-wrap gap-2">
-          {record.numero && <button type="button" className={secondary} disabled={pending} onClick={() => {
+          {record.numero && <RefreshButton loading={pending} onClick={() => {
             setPending(true);
             setError("");
             setRefreshCount((count) => count + 1);
-          }}>Atualizar status</button>}
+          }} />}
           <button className={secondary} autoFocus onClick={() => dialog.current?.close()}>Fechar</button>
         </div>
       </header>
@@ -135,7 +170,7 @@ function Details({ record, onClose, onUpdate }) {
           ["Registrada em", dateLabel(details?.proposta_registrada_em) || dateLabel(summary.criada_em)],
           ["Produto", details?.produto],
           ["Tabela", details?.tabela],
-          ["Situação", summary.situacao_banco || localStatuses[summary.status]],
+          ["Situação", <ProposalStatus record={summary} />],
           ["Atividade no banco", summary.atividade_banco],
           ["Atualização da atividade", dateLabel(details?.atividade_atualizada_em)],
           ["Status da formalização", summary.status_formalizacao],
@@ -412,8 +447,8 @@ export default function C6History() {
         </label>
         <button className={secondary} type="submit" disabled={loading}>Buscar</button>
         {(search || filter !== "todos") && <button className={secondary} type="button" onClick={() => { setInput(""); void load("", 0, "todos"); }}>Limpar</button>}
-        <button className={secondary} type="button" disabled={loading || refreshing || !records.some((record) => record.numero)}
-          onClick={() => void refresh(records)}>Atualizar status</button>
+        <RefreshButton disabled={loading || !records.some((record) => record.numero)} loading={refreshing}
+          onClick={() => void refresh(records)} />
       </form>
       {(loading || refreshing) && <p role="status">{indexing ? "Conferindo propostas antigas no C6 para localizar o cliente…" : refreshing ? "Atualizando status no C6…" : "Carregando histórico…"}</p>}
       {error && <p role="alert" className="text-red-700 dark:text-red-300">{error}</p>}
@@ -427,15 +462,14 @@ export default function C6History() {
               {record.cliente && <span>{record.cliente}</span>}
             </div>
             <p className="text-sm">{agreementLabel(record.convenio)} · {dateLabel(record.criada_em)}{record.cpf ? ` · CPF ${record.cpf}` : record.cpf_final ? ` · CPF final ${record.cpf_final}` : ""}</p>
-            <p className="font-semibold">{record.situacao_banco || localStatuses[record.status]}</p>
+            <div className="my-1"><ProposalStatus record={record} /></div>
             {record.status_formalizacao && <p className="text-sm">Formalização: {record.status_formalizacao}</p>}
             {record.valor_liquido != null && <p className="text-sm">Valor líquido {money.format(record.valor_liquido)}</p>}
             {record.situacao_banco && record.atividade_banco && <p className="text-sm">{record.atividade_banco}</p>}
             {record.consultada_em && <p className="text-xs text-slate-600 dark:text-slate-400">Consultada no C6 em {new Date(record.consultada_em).toLocaleString("pt-BR")}</p>}
           </div>
           <div className="flex flex-wrap gap-2">
-            {record.numero && <button className={secondary} type="button" disabled={refreshing}
-              onClick={() => void refresh([record])}>Atualizar status</button>}
+            {record.numero && <RefreshButton disabled={refreshing} onClick={() => void refresh([record])} />}
             <button className={secondary} onClick={() => setSelected(record)}>Detalhes da proposta</button>
           </div>
           {record.numero && record.categoria === "aguardando_formalizacao" && (
