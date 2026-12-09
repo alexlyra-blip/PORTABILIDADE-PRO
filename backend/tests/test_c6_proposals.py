@@ -617,7 +617,7 @@ async def test_history_c6_pen_and_abbreviated_formalization_activity(client):
     # Real response format reported in production, with synthetic proposal data.
     cases = [
         ("1", "PEN", "AGUARDA FORM DIG WEB", "NÃO INICIADO", "5000.00"),
-        ("2", "PEN", "AGUARDA FORM DIG WEB", None, "100.00"),
+        ("2", "PEN", "AGUARDA FORM DIG WEB", "AGUARDA SELFIE", "100.00"),
         ("3", "PEN", "AGUARDA PAGAMENTO", "NÃO INICIADO", "200.00"),
         ("4", " PEN ", None, None, "300.00"),
         ("5", "PAGA", "AGUARDA FORM DIG WEB", "NÃO INICIADO", "400.00"),
@@ -638,6 +638,11 @@ async def test_history_c6_pen_and_abbreviated_formalization_activity(client):
                                       bank_activity=activity, formalization_status=formalization,
                                       released_amount=Decimal(amount) if amount else None))
         await db.commit()
+
+    visible = (await http.post("propostas/buscar", json={"busca": "2"})).json()
+    assert visible[0]["categoria"] == "aguardando_formalizacao"
+    link = await http.get(f"propostas/{visible[0]['id']}/link-formalizacao")
+    assert link.json() == {"link": "https://web.c6consig.com.br/ficticio"}
 
     for category, expected in (
         ("aguardando_formalizacao", {"1", "2", "7"}),

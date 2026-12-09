@@ -3,6 +3,7 @@
 import { useState, useEffect, useRef } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { api, getStaticUrl } from "@/utils/api";
+import CpfLookupButton from "@/components/CpfLookupButton";
 import { Icons } from "@/components/Icons";
 import { useToast } from "@/components/ToastProvider";
 
@@ -2308,18 +2309,8 @@ export default function ConsultaCPFPage() {
               </select>
             </div>
           )}
-          <button
-            type="submit"
-            disabled={
-              loading ||
-              !cpf ||
-              !providerConfigLoaded ||
-              !activeProvider
-            }
-            className="h-14 px-8 bg-blue-600 hover:bg-blue-700 text-white font-black text-xs uppercase tracking-widest rounded-2xl transition-all disabled:opacity-50 disabled:cursor-not-allowed shadow-lg shadow-blue-500/30 flex items-center justify-center gap-2 w-full md:w-auto"
-          >
-            {loading ? <Icons.Loader2 className="animate-spin" /> : <><Icons.Search size={18} /> Consultar</>}
-          </button>
+          <CpfLookupButton type="submit" loading={loading}
+            disabled={loading || !cpf || !providerConfigLoaded || !activeProvider} />
         </form>
 
         {/* Histórico de Consultas */}

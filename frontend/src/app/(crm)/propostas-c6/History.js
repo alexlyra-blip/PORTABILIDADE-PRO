@@ -426,7 +426,7 @@ export default function C6History() {
             {record.consultada_em && <p className="text-xs text-slate-600 dark:text-slate-400">Consultada no C6 em {new Date(record.consultada_em).toLocaleString("pt-BR")}</p>}
           </div>
           <button className={secondary} onClick={() => setSelected(record)}>Detalhes da proposta</button>
-          {record.numero && record.categoria === "aguardando_formalizacao" && !refreshing && (
+          {record.numero && record.categoria === "aguardando_formalizacao" && (
             <PendingFormalization key={record.consultada_em} id={record.id} />
           )}
         </article>
