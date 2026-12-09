@@ -411,8 +411,21 @@ export default function C6ProposalsPage() {
       <div className="flex flex-wrap items-center gap-3">
         <button type="button" disabled={connected === null || !!busy} onClick={verifyConnection}
           title="Testar novamente a conexão com o C6"
-          className={`rounded-lg px-4 py-2 font-semibold text-white ${connected === null ? "bg-slate-600" : connected ? "bg-green-700" : "bg-red-700"}`}>
-          {connected === null ? "Verificando conexão C6…" : connected ? "C6 conectado" : "C6 desconectado · testar novamente"}
+          className={`inline-flex min-h-11 items-center gap-2.5 rounded-full border px-4 py-2 text-sm font-semibold shadow-sm transition-shadow enabled:hover:shadow-md focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 disabled:cursor-default ${
+            connected === null
+              ? "border-slate-300 bg-slate-50 text-slate-700 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-200"
+              : connected
+                ? "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-700 dark:bg-emerald-950 dark:text-emerald-200"
+                : "border-rose-300 bg-rose-50 text-rose-800 dark:border-rose-700 dark:bg-rose-950 dark:text-rose-200"
+          }`}>
+          <span aria-hidden="true" className="h-2 w-2 rounded-full bg-current ring-4 ring-current/10" />
+          <span aria-live="polite">{connected === null ? "Verificando C6…" : connected ? "C6 conectado" : "C6 desconectado"}</span>
+          <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"
+            strokeLinecap="round" strokeLinejoin="round"
+            className={`h-4 w-4 opacity-75 ${connected === null ? "motion-safe:animate-spin" : ""}`}>
+            <path d="M20 7v5h-5M4 17v-5h5" />
+            <path d="M5.5 8a7.5 7.5 0 0 1 12.3-2L20 9M4 15l2.2 3A7.5 7.5 0 0 0 18.5 16" />
+          </svg>
         </button>
       </div>
       {availability === false && <Link className={secondary} href="/credenciais-bancarias">Configurar credencial C6</Link>}
@@ -498,7 +511,7 @@ export default function C6ProposalsPage() {
                             onInvalid={type === "email" ? () => setEmailVisited(true) : undefined} />}
                         </label>
                         {type === "cpf" && <>
-                          <button type="button" className={secondary + " mt-2"} onClick={lookupCustomer}>Consultar CPF na Multicorban</button>
+                          <button type="button" className={secondary + " mt-2"} onClick={lookupCustomer}>CONSULTA CPF</button>
                           {options.length > 1 && <label className="mt-3 block text-sm font-semibold">
                             {isInss ? "Escolha o benefício (NB)" : "Escolha a matrícula"}
                             <select required className={control} value={selectedNb} onChange={(event) => selectBenefit(event.target.value)}>
