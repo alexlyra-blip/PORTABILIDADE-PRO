@@ -6,7 +6,7 @@ import PageHeader from "@/components/PageHeader";
 import { api } from "@/utils/api";
 import { inssSpecies } from "@/utils/inssSpecies";
 import { groups, initial, inssTerms, siapeTerms, toProposal, formatContactField, padCustomerCpf, isValidCustomerCpf } from "./fields";
-import CpfLookupButton from "./CpfLookupButton";
+import CpfLookupButton from "@/components/CpfLookupButton";
 import C6History from "./History";
 import ProposalNumber from "./ProposalNumber";
 import upags from "./upags.json";
@@ -513,7 +513,7 @@ export default function C6ProposalsPage() {
                             onInvalid={type === "email" ? () => setEmailVisited(true) : undefined} />}
                         </label>
                         {type === "cpf" && <>
-                          <CpfLookupButton onClick={lookupCustomer} disabled={!!busy} loading={busy === lookupStatus} />
+                          <div className="mt-2"><CpfLookupButton onClick={lookupCustomer} disabled={!!busy} loading={busy === lookupStatus}>CONSULTA CPF</CpfLookupButton></div>
                           {options.length > 1 && <label className="mt-3 block text-sm font-semibold">
                             {isInss ? "Escolha o benefício (NB)" : "Escolha a matrícula"}
                             <select required className={control} value={selectedNb} onChange={(event) => selectBenefit(event.target.value)}>
