@@ -41,6 +41,44 @@ function Info({ items }) {
   );
 }
 
+function FormalizationLink({ url }) {
+  const [feedback, setFeedback] = useState("");
+  return (
+    <div className="flex flex-wrap items-center gap-3">
+      <a href={url} target="_blank" rel="noreferrer" className="min-w-0 flex-auto select-all break-all text-sm font-medium text-blue-800 underline dark:text-blue-200">{url}</a>
+      <button type="button" className="rounded-lg bg-blue-700 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-800"
+        onClick={async () => {
+          try {
+            await navigator.clipboard.writeText(url);
+            setFeedback("Link copiado.");
+          } catch {
+            setFeedback("Selecione e copie o endereço exibido.");
+          }
+        }}>Copiar link</button>
+      {feedback && <span role="status" className="text-sm">{feedback}</span>}
+    </div>
+  );
+}
+
+function PendingFormalization({ id }) {
+  const [result, setResult] = useState(null);
+  useEffect(() => {
+    let active = true;
+    api.get(`${endpoint}/${id}/link-formalizacao`)
+      .then((value) => { if (active) setResult(value); })
+      .catch(() => { if (active) setResult({ link_indisponivel: true }); });
+    return () => { active = false; };
+  }, [id]);
+  return (
+    <section className="w-full space-y-2 rounded-xl border border-blue-200 bg-blue-50 p-3 dark:border-blue-800 dark:bg-blue-950/50">
+      <h3 className="text-sm font-bold">Link de formalização</h3>
+      {result?.link ? <FormalizationLink url={result.link} /> : <p role="status" className="text-sm">
+        {!result ? "Consultando link no C6…" : result.link_indisponivel ? "Consulta do link indisponível. Tente atualizar o status." : "O C6 ainda não disponibilizou um link ativo."}
+      </p>}
+    </section>
+  );
+}
+
 function Details({ record, onClose, onUpdate }) {
   const dialog = useRef(null);
   const onUpdateRef = useRef(onUpdate);
@@ -48,7 +86,6 @@ function Details({ record, onClose, onUpdate }) {
   const [details, setDetails] = useState(null);
   const [error, setError] = useState("");
   const [pending, setPending] = useState(true);
-  const [copied, setCopied] = useState("");
 
   useEffect(() => {
     dialog.current?.showModal();
@@ -117,23 +154,7 @@ function Details({ record, onClose, onUpdate }) {
           <section className="border-t border-slate-200 pt-4 dark:border-slate-700">
             <h3 className="mb-2 font-bold">Formalização</h3>
             {details?.link ? (
-              <div className="space-y-2">
-                <a href={details.link} target="_blank" rel="noreferrer"
-                  className="block select-all break-all rounded-lg border border-slate-200 px-3 py-2 text-sm text-blue-700 underline dark:border-slate-700 dark:text-blue-300">
-                  {details.link}
-                </a>
-                <div className="flex flex-wrap gap-2">
-                  <button className={secondary} onClick={async () => {
-                    try {
-                      await navigator.clipboard.writeText(details.link);
-                      setCopied("Link copiado.");
-                    } catch {
-                      setCopied("Selecione e copie o endereço exibido.");
-                    }
-                  }}>Copiar link para o cliente</button>
-                  {copied && <span role="status" className="self-center text-sm">{copied}</span>}
-                </div>
-              </div>
+              <FormalizationLink url={details.link} />
             ) : <p>{details?.link_indisponivel ? "O link de formalização está indisponível no momento." : "O C6 ainda não disponibilizou um link ativo."}</p>}
           </section>
         )}
@@ -405,6 +426,9 @@ export default function C6History() {
             {record.consultada_em && <p className="text-xs text-slate-600 dark:text-slate-400">Consultada no C6 em {new Date(record.consultada_em).toLocaleString("pt-BR")}</p>}
           </div>
           <button className={secondary} onClick={() => setSelected(record)}>Detalhes da proposta</button>
+          {record.numero && record.categoria === "aguardando_formalizacao" && !refreshing && (
+            <PendingFormalization key={record.consultada_em} id={record.id} />
+          )}
         </article>
       ))}
       {!!(page || hasMore) && (

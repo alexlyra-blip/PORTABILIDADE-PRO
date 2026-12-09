@@ -396,6 +396,10 @@ def proposal_result(record: C6Proposal, tracking: C6ProposalTracking | None = No
     }
 
 
+def history_result(record, tracking, category):
+    return {**proposal_result(record, tracking), "categoria": category}
+
+
 def history_query(user_id: int, account: str):
     return (
         select(C6Proposal, C6ProposalTracking)
@@ -510,8 +514,8 @@ async def search_history(
         if not matches:
             return []
         query = query.where(or_(*matches))
-    records = await db.execute(query.order_by(C6Proposal.created_at.desc(), C6Proposal.id.desc()).offset(offset).limit(limite))
-    return [proposal_result(record, tracking) for record, tracking in records]
+    records = await db.execute(query.add_columns(history_category()).order_by(C6Proposal.created_at.desc(), C6Proposal.id.desc()).offset(offset).limit(limite))
+    return [history_result(*row) for row in records]
 
 
 class HistorySearch(Input):
@@ -661,8 +665,8 @@ async def refresh_status(
     targets = [(record.id, record.proposal_number) for record, _ in records if record.proposal_number]
     await db.rollback()
     failures = await refresh_targets(service, db, targets)
-    records = await db.execute(query)
-    return {"propostas": [proposal_result(record, tracking) for record, tracking in records], "falhas": failures}
+    records = await db.execute(query.add_columns(history_category()))
+    return {"propostas": [history_result(*row) for row in records], "falhas": failures}
 
 
 class LegacyLookup(Input):
@@ -702,7 +706,6 @@ async def follow_up(record_id: str, service=Depends(c6_service), db=Depends(get_
     if not number:
         return result
 
-    params = {"proposalNumber": number}
     checked_at = datetime.utcnow()
     try:
         data = await get_bank_proposal(service, number)
@@ -710,9 +713,9 @@ async def follow_up(record_id: str, service=Depends(c6_service), db=Depends(get_
         raise bank_error(exc) from exc
     await save_tracking(db, record_id, data, checked_at)
     await db.commit()
-    record, tracking = (await db.execute(query)).one()
+    row = (await db.execute(query.add_columns(history_category()))).one()
     result.update(extract_status(data))
-    result["resumo"] = proposal_result(record, tracking)
+    result["resumo"] = history_result(*row)
     await db.rollback()
     client = bank_section(data, "client")
     credit = bank_section(data, "credit_condition")
@@ -728,16 +731,32 @@ async def follow_up(record_id: str, service=Depends(c6_service), db=Depends(get_
         "proposta_registrada_em": data.get("registration_date"),
         "atividade_atualizada_em": bank_section(data, "loan_track").get("activity_last_update"),
     })
+    result.update(await formalization_link(service, number))
+    return result
+
+
+async def formalization_link(service, number):
     try:
-        formalization = await service.request("GET", "proposal/formalization-url", "c6bank_url_consult_v1", params=params)
+        formalization = await service.request("GET", "proposal/formalization-url", "c6bank_url_consult_v1", params={"proposalNumber": number})
     except (C6BankError, httpx.HTTPError, ValueError):
-        result["link_indisponivel"] = True
-        return result
+        return {"link_indisponivel": True}
     if isinstance(formalization, dict):
         url = bank_link(formalization.get("url"))
         if formalization.get("status") == "ACTIVE" and url:
-            result["link"] = url
-    return result
+            return {"link": url}
+    return {}
+
+
+@router.get("/propostas/{record_id}/link-formalizacao")
+async def history_formalization_link(record_id: str, service=Depends(c6_service), db=Depends(get_db), user=Depends(get_current_user)):
+    query = history_query(user.id, account_key(service)).where(
+        C6Proposal.id == record_id, history_category() == "aguardando_formalizacao",
+    ).with_only_columns(C6Proposal.proposal_number, maintain_column_froms=True)
+    number = (await db.execute(query)).scalar_one_or_none()
+    await db.rollback()
+    if not number:
+        return {}
+    return await formalization_link(service, number)
 
 
 def spreadsheet_rows(content: bytes, filename: str):
