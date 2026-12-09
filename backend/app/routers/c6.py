@@ -435,7 +435,7 @@ def history_category():
     ))
     def payment_confirmed(status):
         return or_(
-            status.in_(("pago", "paga", "paid", "proposta paga", "pagamento efetuado",
+            status.in_(("pago", "paga", "paid", "int", "integrada", "integrado", "proposta paga", "pagamento efetuado",
                         "pagamento realizado", "pagamento confirmado")),
             status.startswith("pago ao cliente"), status.startswith("paga ao cliente"),
         )
