@@ -29,12 +29,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
 
 from app.database import get_db
-from app.models.sqlalchemy_models import C6Proposal, C6ProposalTracking
+from app.models.sqlalchemy_models import C6Proposal, C6ProposalTracking, ConsultaLog
 from app.routers.deps import get_current_user
 from app.services.bank_credentials_crypto import BankCredentialsCryptoError, bank_lookup_digest, decrypt_text, encrypt_text
 from app.services.bank_credentials_service import BankCredentialsService
+from app.services.c6_customer_lookup import proposal_options
+from app.services.multicorban_service import MultiCorbanService
 from app.services.c6_bank_service import C6BankError
-from app.services.c6_proposals import Agreement, CPF, C6ProposalService, C6ProposalValidationError, INSS_TERMS, SIAPE_TERMS, Input, Proposal, Text
+from app.services.c6_proposals import Agreement, CPF, CustomerCPF, C6ProposalService, C6ProposalValidationError, INSS_TERMS, SIAPE_TERMS, Input, Proposal, Text
 
 class C6Route(APIRoute):
     def get_route_handler(self):
@@ -135,6 +137,27 @@ class AuthorizationRequest(AuthorizationStatus):
 @router.get("/disponibilidade")
 async def availability(service=Depends(c6_service)):
     return {"ativo": True, "promotora_configurada": bool(service.promoter_code)}
+
+
+class CustomerLookup(Input):
+    cpf: CustomerCPF
+    convenio: Literal["INSS", "SIAPE"]
+
+
+@router.post("/propostas/consultar-cliente")
+async def lookup_customer(data: CustomerLookup, service=Depends(c6_service),
+                          user=Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    provider = MultiCorbanService()
+    try:
+        query = provider.consultar_cpf if data.convenio == "INSS" else provider.consultar_siape
+        records = await query(data.cpf)
+    except (ValueError, httpx.HTTPError) as exc:
+        raise HTTPException(502, "Não foi possível consultar a Multicorban. Tente novamente.") from exc
+    options = proposal_options(records, data.cpf, data.convenio)
+    db.add(ConsultaLog(user_id=user.id, convenio=data.convenio, documento=data.cpf,
+                       nome=options[0]["cliente"].get("client.name", "") if options else ""))
+    await db.commit()
+    return {"beneficios": options}
 
 
 @router.post("/clt/autorizacao")
