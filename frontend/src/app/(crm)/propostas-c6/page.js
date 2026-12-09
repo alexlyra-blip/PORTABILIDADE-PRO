@@ -6,6 +6,7 @@ import PageHeader from "@/components/PageHeader";
 import { api } from "@/utils/api";
 import { inssSpecies } from "@/utils/inssSpecies";
 import { groups, initial, inssTerms, siapeTerms, toProposal, formatContactField, padCustomerCpf, isValidCustomerCpf } from "./fields";
+import CpfLookupButton from "./CpfLookupButton";
 import C6History from "./History";
 import ProposalNumber from "./ProposalNumber";
 import upags from "./upags.json";
@@ -18,6 +19,7 @@ const endpoint = "/c6/propostas";
 const money = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" });
 const rate = new Intl.NumberFormat("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 4 });
 
+const lookupStatus = "Consultando o CPF na Multicorban…";
 const customerCpfField = "client.tax_identifier";
 const cepField = "client.address.zip_code";
 const addressFields = ["street", "neighborhood", "city", "federation_unit"];
@@ -240,7 +242,7 @@ export default function C6ProposalsPage() {
       cpfInput.current?.focus();
       return;
     }
-    run("Consultando o CPF na Multicorban…", async () => {
+    run(lookupStatus, async () => {
       const { beneficios } = await api.post(`${endpoint}/consultar-cliente`, { cpf, convenio: isInss ? "INSS" : "SIAPE" });
       setOptions(beneficios);
       setSelectedNb(beneficios.length === 1 ? beneficios[0].numero : "");
@@ -511,7 +513,7 @@ export default function C6ProposalsPage() {
                             onInvalid={type === "email" ? () => setEmailVisited(true) : undefined} />}
                         </label>
                         {type === "cpf" && <>
-                          <button type="button" className={secondary + " mt-2"} onClick={lookupCustomer}>CONSULTA CPF</button>
+                          <CpfLookupButton onClick={lookupCustomer} disabled={!!busy} loading={busy === lookupStatus} />
                           {options.length > 1 && <label className="mt-3 block text-sm font-semibold">
                             {isInss ? "Escolha o benefício (NB)" : "Escolha a matrícula"}
                             <select required className={control} value={selectedNb} onChange={(event) => selectBenefit(event.target.value)}>
