@@ -141,8 +141,25 @@ function applyBenefit(values, option) {
   return next;
 }
 
+const enrollmentField = "client.professional_data.enrollment";
+
+function fieldHistoryScope(path, values) {
+  if (path === customerCpfField || path === "refinancing_contracts" || path === "amount") return null;
+  if (!path.startsWith("client.") && !path.startsWith("payment.")) {
+    return JSON.stringify([values.covenant_group, path]);
+  }
+
+  const cpf = padCustomerCpf(values[customerCpfField] || "");
+  if (!isValidCustomerCpf(cpf)) return null;
+  const enrollment = values[enrollmentField]?.trim();
+  if (path !== enrollmentField && !enrollment) return null;
+  return JSON.stringify([cpf, values.covenant_group, path === enrollmentField ? null : enrollment, path]);
+}
+
 export default function C6ProposalsPage() {
   const [mode, setMode] = useState("manual");
+  const [fieldHistory, setFieldHistory] = useState({});
+  const [focusedField, setFocusedField] = useState("");
   const [values, setValues] = useState(initial);
   const [representative, setRepresentative] = useState(false);
   const [availability, setAvailability] = useState(null);
@@ -351,6 +368,17 @@ export default function C6ProposalsPage() {
       setManual((current) => current && { ...current, result });
       return;
     }
+    setFieldHistory((previous) => {
+      const next = { ...previous };
+      for (const [path] of visibleGroups.flatMap(([, fields]) => fields)) {
+        const key = fieldHistoryScope(path, values);
+        const value = values[path]?.trim();
+        if (!key || !value) continue;
+        next[key] = [value, ...(previous[key] || []).filter((item) => item !== value)].slice(0, 5);
+      }
+      return next;
+    });
+    setFocusedField("");
     setValues(initial);
     setOptions([]);
     setSelectedNb("");
@@ -454,7 +482,7 @@ export default function C6ProposalsPage() {
           </section>
         )}
         {mode === "manual" && !receipt && <>
-          <form ref={manualForm} onSubmit={simulateManual} className="space-y-4">
+          <form ref={manualForm} onBlur={(event) => { if (!event.relatedTarget || !event.target.closest("[data-proposal-field]")?.contains(event.relatedTarget)) setFocusedField(""); }} onSubmit={simulateManual} className="space-y-4">
             {visibleGroups.map(([title, fields]) => (
               <fieldset key={title} disabled={!!busy} className={panel}>
                 <legend className="px-2 text-lg font-bold">{title}</legend>
@@ -467,7 +495,14 @@ export default function C6ProposalsPage() {
                     const digits = { ddd: 2, phone: 9, cep: 8 }[type];
                     const storedValue = values[path] || "";
                     const displayValue = type === "phone" || type === "cep" ? formatContactField(storedValue) : storedValue;
+                    const suggestions = focusedField === path
+                      ? (fieldHistory[fieldHistoryScope(path, values)] || []).filter((item) =>
+                        item !== storedValue && (choices
+                          ? choices.some((choice) => (Array.isArray(choice) ? choice[0] : choice) === item)
+                          : !storedValue || searchKey(item).includes(searchKey(storedValue))))
+                      : [];
                     const props = {
+                      onFocus: () => setFocusedField(path),
                       className: control, value: displayValue,
                       required: type === "spouse"
                         ? values["client.marital_status"] === "Casado"
@@ -482,7 +517,7 @@ export default function C6ProposalsPage() {
                       },
                     };
                     return (
-                      <div key={path} className={type === "agency" && !isInss ? "sm:col-span-2" : ""}>
+                      <div key={path} data-proposal-field className={type === "agency" && !isInss ? "sm:col-span-2" : ""}>
                         {type === "agency" && !isInss && (
                           <label className="mb-2 block text-sm font-medium">Buscar UPAG por código ou nome
                             <input className={control} value={agencySearch} type="search"
@@ -512,6 +547,18 @@ export default function C6ProposalsPage() {
                             } : undefined}
                             onInvalid={type === "email" ? () => setEmailVisited(true) : undefined} />}
                         </label>
+                        {suggestions.length > 0 && (
+                          <div className="mt-2 flex flex-wrap gap-1.5" aria-label={`Valores recentes de ${label}`}>
+                            {suggestions.map((item) => {
+                              const option = choices?.find((choice) => Array.isArray(choice) && choice[0] === item);
+                              return <button key={item} type="button"
+                                className="max-w-full break-all rounded-lg bg-blue-50 px-2 py-1 text-left text-xs font-semibold text-blue-800 dark:bg-blue-950 dark:text-blue-200"
+                                onClick={() => { change(path, item); setFocusedField(""); }}>
+                                {option?.[1] || (digits ? formatContactField(item) : item)}
+                              </button>;
+                            })}
+                          </div>
+                        )}
                         {type === "cpf" && <>
                           <div className="mt-2"><CpfLookupButton onClick={lookupCustomer} disabled={!!busy} loading={busy === lookupStatus}>CONSULTA CPF</CpfLookupButton></div>
                           {options.length > 1 && <label className="mt-3 block text-sm font-semibold">
