@@ -83,6 +83,7 @@ function Details({ record, onClose, onUpdate }) {
   const dialog = useRef(null);
   const onUpdateRef = useRef(onUpdate);
   onUpdateRef.current = onUpdate;
+  const [refreshCount, setRefreshCount] = useState(0);
   const [details, setDetails] = useState(null);
   const [error, setError] = useState("");
   const [pending, setPending] = useState(true);
@@ -102,7 +103,7 @@ function Details({ record, onClose, onUpdate }) {
       .catch((err) => { if (active) setError(err.message); })
       .finally(() => { if (active) setPending(false); });
     return () => { active = false; };
-  }, [record.id]);
+  }, [record.id, refreshCount]);
 
   const summary = details?.resumo || record;
   const customer = details?.cliente || {};
@@ -113,7 +114,14 @@ function Details({ record, onClose, onUpdate }) {
       className="m-auto max-h-[90vh] w-[calc(100%-2rem)] max-w-3xl overflow-auto rounded-2xl border border-slate-200 bg-white p-5 text-slate-900 backdrop:bg-slate-950/60 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 sm:p-7">
       <header className="mb-5 flex items-center justify-between gap-4">
         <h2 id="c6-history-title" className="text-xl font-bold">Detalhes da proposta{record.numero ? ` · ${record.numero}` : ""}</h2>
-        <button className={secondary} autoFocus onClick={() => dialog.current?.close()}>Fechar</button>
+        <div className="flex flex-wrap gap-2">
+          {record.numero && <button type="button" className={secondary} disabled={pending} onClick={() => {
+            setPending(true);
+            setError("");
+            setRefreshCount((count) => count + 1);
+          }}>Atualizar status</button>}
+          <button className={secondary} autoFocus onClick={() => dialog.current?.close()}>Fechar</button>
+        </div>
       </header>
       {pending && <p className="mb-4" role="status">Consultando o C6…</p>}
       {error && <p role="alert" className="mb-4 text-red-700 dark:text-red-300">{error}</p>}
@@ -425,7 +433,11 @@ export default function C6History() {
             {record.situacao_banco && record.atividade_banco && <p className="text-sm">{record.atividade_banco}</p>}
             {record.consultada_em && <p className="text-xs text-slate-600 dark:text-slate-400">Consultada no C6 em {new Date(record.consultada_em).toLocaleString("pt-BR")}</p>}
           </div>
-          <button className={secondary} onClick={() => setSelected(record)}>Detalhes da proposta</button>
+          <div className="flex flex-wrap gap-2">
+            {record.numero && <button className={secondary} type="button" disabled={refreshing}
+              onClick={() => void refresh([record])}>Atualizar status</button>}
+            <button className={secondary} onClick={() => setSelected(record)}>Detalhes da proposta</button>
+          </div>
           {record.numero && record.categoria === "aguardando_formalizacao" && (
             <PendingFormalization key={record.consultada_em} id={record.id} />
           )}
