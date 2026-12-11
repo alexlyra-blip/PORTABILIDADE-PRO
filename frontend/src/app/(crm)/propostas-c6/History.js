@@ -210,7 +210,7 @@ const summaryCards = [
   ["total", "Total de propostas", "todos", "text-slate-800 dark:text-slate-100"],
   ["pendentes", "Pendentes", "pendentes", "text-amber-800 dark:text-amber-300"],
   ["aguardando_formalizacao", "Aguardando formalização", "aguardando_formalizacao", "text-blue-800 dark:text-blue-300"],
-  ["recusadas", "Reprovadas ou recusadas", "recusadas", "text-red-800 dark:text-red-300"],
+  ["recusadas", "Reprovadas, recusadas ou canceladas", "recusadas", "text-red-800 dark:text-red-300"],
   ["pagas", "Pagas", "pagas", "text-emerald-800 dark:text-emerald-300"],
 ];
 
@@ -218,14 +218,35 @@ function ProposalSummary({ summary, error, filter, onFilter }) {
   if (error) return <p role="status" className="text-sm text-slate-600 dark:text-slate-400">Resumo indisponível no momento.</p>;
 
   const missingAmounts = summary ? summary.total.quantidade - summary.total.com_valor : 0;
+  const submitted = summary?.total.quantidade ?? 0;
+  const paid = summary?.pagas.quantidade ?? 0;
+  const rate = submitted ? paid / submitted : 0;
+  const formattedRate = new Intl.NumberFormat("pt-BR", { style: "percent", maximumFractionDigits: 1 });
   return (
     <section aria-label="Resumo do período" className="space-y-2">
+      <div className="rounded-2xl border border-blue-200 bg-gradient-to-br from-blue-50 to-white p-4 shadow-sm dark:border-blue-800 dark:from-blue-950 dark:to-slate-900">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="font-bold">Taxa de efetivação</h3>
+            <p className="text-sm text-slate-600 dark:text-slate-300">
+              {summary ? `${paid.toLocaleString("pt-BR")} de ${submitted.toLocaleString("pt-BR")} propostas digitadas foram pagas` : "Carregando resumo…"}
+            </p>
+          </div>
+          <strong className="text-2xl tabular-nums text-blue-800 dark:text-blue-200">
+            {submitted ? formattedRate.format(rate) : "—"}
+          </strong>
+        </div>
+        {submitted > 0 && <div role="progressbar" aria-label="Taxa de efetivação" aria-valuenow={rate * 100}
+          aria-valuetext={formattedRate.format(rate)} className="mt-3 h-2 overflow-hidden rounded-full bg-blue-100 dark:bg-blue-900">
+          <div className="h-full rounded-full bg-blue-600 motion-safe:transition-all" style={{ width: `${rate * 100}%` }} />
+        </div>}
+      </div>
       <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-5">
         {summaryCards.map(([key, label, value, color]) => {
           const entry = summary?.[key];
           return (
             <button key={key} type="button" aria-pressed={filter === value} onClick={() => onFilter(value)}
-              className={`min-w-0 space-y-1 rounded-xl border p-3 text-left transition-colors hover:border-blue-400 ${filter === value ? "border-blue-500 bg-blue-50 dark:bg-blue-950/40" : "border-slate-200 dark:border-slate-700"}`}>
+              className={`min-w-0 space-y-1 rounded-xl border p-3 text-left shadow-sm transition-colors hover:border-blue-400 ${filter === value ? "border-blue-500 bg-blue-50 dark:bg-blue-950/40" : "border-slate-200 dark:border-slate-700"}`}>
               <span className={`block text-sm font-semibold ${color}`}>{label}</span>
               <span className="block text-2xl font-bold tabular-nums">{entry?.quantidade.toLocaleString("pt-BR") ?? "—"}</span>
               <span className="block text-sm font-medium tabular-nums">
@@ -429,7 +450,7 @@ export default function C6History() {
             <optgroup label="Resumo por situação">
               <option value="pendentes">Pendentes (todas)</option>
               <option value="aguardando_formalizacao">Aguardando formalização</option>
-              <option value="recusadas">Reprovadas ou recusadas</option>
+              <option value="recusadas">Reprovadas, recusadas ou canceladas</option>
               <option value="pagas">Pagas</option>
               <option value="outras">Outras situações</option>
             </optgroup>
