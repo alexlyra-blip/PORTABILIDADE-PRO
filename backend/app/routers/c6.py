@@ -430,9 +430,14 @@ def history_category():
     situation = normalized(C6ProposalTracking.bank_situation)
     activity = normalized(C6ProposalTracking.bank_activity)
     formalization = normalized(C6ProposalTracking.formalization_status)
-    rejected = or_(C6Proposal.status == "recusada", *(
-        situation.contains(term) for term in ("recus", "reprov", "rejeit", "indefer", "reject", "denied")
-    ))
+    generic_pending = situation.in_(("", "pen", "pendente", "pending"))
+    rejected = or_(
+        C6Proposal.status == "recusada",
+        situation == "can",
+        *(situation.contains(term) for term in ("recus", "reprov", "rejeit", "indefer", "reject", "denied", "cancel")),
+        and_(generic_pending, or_(activity.contains("cancelad"), formalization.contains("cancelad"))),
+    )
+
     def payment_confirmed(status):
         return or_(
             status.in_(("pago", "paga", "paid", "int", "integrada", "integrado", "proposta paga", "pagamento efetuado",
@@ -440,7 +445,6 @@ def history_category():
             status.startswith("pago ao cliente"), status.startswith("paga ao cliente"),
         )
 
-    generic_pending = situation.in_(("", "pen", "pendente", "pending"))
     paid = or_(payment_confirmed(situation),
                and_(C6Proposal.status == "enviada", generic_pending, payment_confirmed(activity)))
     pending = or_(
