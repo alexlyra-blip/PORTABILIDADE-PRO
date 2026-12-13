@@ -164,6 +164,7 @@ export default function C6ProposalsPage() {
   const [representative, setRepresentative] = useState(false);
   const [availability, setAvailability] = useState(null);
   const [connected, setConnected] = useState(null);
+  const [connectionError, setConnectionError] = useState("");
   const checking = useRef(false);
   const [options, setOptions] = useState([]);
   const [selectedNb, setSelectedNb] = useState("");
@@ -187,14 +188,26 @@ export default function C6ProposalsPage() {
     if (checking.current) return;
     checking.current = true;
     setConnected(null);
+    setConnectionError("");
+    let credentialChecked = false;
     try {
       const status = await api.get("/c6/disponibilidade");
+      credentialChecked = true;
       setAvailability(status);
+      if (!status.promotora_configurada) {
+        setConnected(false);
+        return;
+      }
       const result = await api.post("/bank-credentials/C6/test", {});
+      if (result?.status !== "connected") {
+        setConnectionError("O teste da credencial C6 retornou uma resposta inesperada.");
+      }
       setConnected(result?.status === "connected");
-    } catch {
+    } catch (error) {
       setConnected(false);
-      setAvailability((previous) => previous ?? false);
+      if (!credentialChecked) setAvailability(false);
+      const phase = credentialChecked ? "Teste da credencial C6" : "Verificação da configuração C6";
+      setConnectionError(`${phase}: ${error.message}`);
     } finally {
       checking.current = false;
     }
@@ -458,6 +471,7 @@ export default function C6ProposalsPage() {
           </svg>
         </button>
       </div>
+      {connectionError && <p role="alert" className="text-sm text-rose-700 dark:text-rose-300">{connectionError}</p>}
       {availability === false && <Link className={secondary} href="/credenciais-bancarias">Configurar credencial C6</Link>}
       {availability?.ativo && !availability.promotora_configurada && (
         <p>Informe o código da promotora em <Link className="underline" href="/credenciais-bancarias">Credenciais Bancárias</Link> antes de simular.</p>
