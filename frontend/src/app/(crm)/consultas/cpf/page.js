@@ -6,6 +6,8 @@ import { api, getStaticUrl } from "@/utils/api";
 import CpfLookupButton from "@/components/CpfLookupButton";
 import { Icons } from "@/components/Icons";
 import { useToast } from "@/components/ToastProvider";
+import MarginProjection2027, { MarginProjectionSettings } from "./MarginProjection2027";
+import { projectMargin2027 } from "./marginProjection2027.mjs";
 
 const BANK_NAME_BY_CODE = {
   "001": "BANCO DO BRASIL",
@@ -334,6 +336,18 @@ export default function ConsultaCPFPage() {
   const [diaRenovacaoInput, setDiaRenovacaoInput] = useState("15");
   const [savingQuota, setSavingQuota] = useState(false);
   const [startingCounter, setStartingCounter] = useState(false);
+  const [projectionConfig, setProjectionConfig] = useState(null);
+
+  // Keep projection configuration independent of the CPF/provider request.
+  useEffect(() => {
+    let active = true;
+    api.get("/admin/margin-projection-2027").then(config => {
+      if (active) setProjectionConfig(config);
+    }).catch(() => {
+      if (active) setProjectionConfig(null);
+    });
+    return () => { active = false; };
+  }, []);
 
   useEffect(() => {
     const fetchHistory = async () => {
@@ -1251,6 +1265,32 @@ export default function ConsultaCPFPage() {
             </div>
           </div>
 
+          ${projection2027 ? `
+          <div style="border: 1px solid #a7f3d0; border-radius: 12px; padding: 12px; background-color: #f0fdf4; margin-bottom: 18px; page-break-inside: avoid;">
+            <h3 style="font-size: 12px; font-weight: 900; color: #065f46; margin: 0 0 8px 0; text-transform: uppercase;">Resumo Financeiro 2027 — Projeção</h3>
+            <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px;">
+              ${[
+                ['Novo salário base', projection2027.salary],
+                ['Total consignável', projection2027.totalLimit],
+                ['Margem de empréstimos', projection2027.loanLimit],
+                ['Total comprometido atual', projection2027.committed],
+                ['Margem livre atual', projection2027.currentFree],
+                ['Margem de aumento', projection2027.loanIncrease],
+                ['Nova margem livre', projection2027.free],
+                ['Valor liberado aprox.', projection2027.released],
+                ['RMC — novo limite', projection2027.rmcLimit],
+                ['RMC — aumento', projection2027.rmcIncrease],
+                ['RCC — novo limite', projection2027.rccLimit],
+                ['RCC — aumento', projection2027.rccIncrease],
+              ].map(([label, value]) => `
+                <div style="background-color: #ffffff; border: 1px solid #d1fae5; border-radius: 6px; padding: 7px;">
+                  <p style="font-size: 8px; color: #475569; margin: 0 0 3px 0; text-transform: uppercase;">${label}</p>
+                  <p style="font-size: 10px; font-weight: 900; color: ${value < 0 ? '#b91c1c' : '#065f46'}; margin: 0;">${formatBRL(value)}</p>
+                </div>`).join('')}
+            </div>
+            <p style="font-size: 8px; color: #475569; margin: 8px 0 0;">Estimativa sujeita à confirmação do reajuste e das regras de crédito.${projection2027.reason ? ' ' + projection2027.reason + '.' : ''}${projection2027.term > 0 ? ' Prazo ' + projection2027.term + 'x.' : ''}</p>
+          </div>` : ''}
+
           <!-- Section: Active Loans -->
           <div style="margin-bottom: 25px;">
             <h3 style="font-size: 12px; font-weight: 900; color: #0f172a; border-bottom: 2px solid #ea580c; padding-bottom: 6px; margin: 0 0 10px 0; text-transform: uppercase;">Empréstimos Consignados Ativos (${activeBenefit.emprestimos?.length || 0})</h3>
@@ -1853,6 +1893,7 @@ export default function ConsultaCPFPage() {
   };
 
   const marginInfo = getMarginData();
+  const projection2027 = projectMargin2027(activeBenefit, projectionConfig, convenio);
 
   // Verifica se o meio de pagamento é cartão magnético ou se a conta é vazia
   const isCartaoMagnetico = (activeBenefit) => {
@@ -2115,6 +2156,8 @@ export default function ConsultaCPFPage() {
             )}
           </div>
         )}
+
+        {isAdmin && <MarginProjectionSettings config={projectionConfig} onSaved={setProjectionConfig} toast={toast} />}
 
         {/* Modal de Ajuste de Total de Consultas MultiCorban */}
         {showQuotaModal && (
@@ -2494,6 +2537,8 @@ export default function ConsultaCPFPage() {
               </div>
             </div>
 
+
+            <MarginProjection2027 projection={projection2027} />
 
             {/* MARGENS_CARTAO_RESUMO_INSS */}
             {!isSiape && (() => {
