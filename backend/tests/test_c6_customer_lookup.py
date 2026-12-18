@@ -29,5 +29,5 @@ def test_siape_nested_fields_and_unavailable_bank_digit():
     assert result["numero"] == "000540"
     assert result["cliente"]["client.address.zip_code"] == "01000000"
     assert result["beneficio"]["client.income_amount"] == "2300.45"
-    assert result["beneficio"]["payment.account_number"] == "01234"
-    assert "payment.account_digit" not in result["beneficio"]
+    assert result["beneficio"]["payment.account_number"] == "0123"
+    assert result["beneficio"]["payment.account_digit"] == "4"

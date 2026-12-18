@@ -113,7 +113,9 @@ def proposal_options(payload, cpf, convenio):
             ("agency", field(bank, "Agencia"), field(bank, "DigitoAgencia")),
             ("account", field(bank, "ContaPagto", "NumConta", "Conta"), field(bank, "DigitoConta")),
         ):
-            number, _, suffix = value.partition("-")
+            number, separator, suffix = value.partition("-")
+            if key == "account" and not digit and not separator and re.fullmatch(r"\d{2,}|\d+[Xx]", number):
+                number, suffix = number[:-1], number[-1]
             details[prefix + key + "_number"] = number.strip()
             details[prefix + key + "_digit"] = digit or suffix.strip()
         options[nb] = {
