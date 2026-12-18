@@ -31,6 +31,7 @@ from starlette.concurrency import run_in_threadpool
 from app.database import get_db
 from app.models.sqlalchemy_models import C6Proposal, C6ProposalTracking, ConsultaLog
 from app.routers.deps import get_current_user
+from app.services.bank_branch_directory import lookup_branch
 from app.services.bank_credentials_crypto import BankCredentialsCryptoError, bank_lookup_digest, decrypt_text, encrypt_text
 from app.services.bank_credentials_service import BankCredentialsService
 from app.services.c6_customer_lookup import proposal_options
@@ -180,6 +181,15 @@ async def authorization_status(data: AuthorizationStatus, service=Depends(c6_ser
         return {"status": result["status"], "observacao": result["observacao"]}
     except (C6BankError, httpx.HTTPError, ValueError) as exc:
         raise bank_error(exc) from exc
+
+
+@router.get("/propostas/agencia-bancaria/{bank_code}")
+async def bank_branch(
+    bank_code: Annotated[str, Path(pattern=r"^[0-9]{3}$")],
+    agency: Annotated[str | None, Query(pattern=r"^[0-9]{1,10}$")] = None,
+    service=Depends(c6_service),
+):
+    return await lookup_branch(bank_code, agency)
 
 
 @router.get("/propostas/cep/{cep}")

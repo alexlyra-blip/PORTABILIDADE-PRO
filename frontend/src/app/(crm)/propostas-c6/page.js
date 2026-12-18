@@ -7,6 +7,7 @@ import { api } from "@/utils/api";
 import { inssSpecies } from "@/utils/inssSpecies";
 import { groups, initial, inssTerms, siapeTerms, toProposal, formatContactField, padCustomerCpf, isValidCustomerCpf } from "./fields";
 import CpfLookupButton from "@/components/CpfLookupButton";
+import BankBranchHint from "./BankBranchHint";
 import C6History from "./History";
 import ProposalNumber from "./ProposalNumber";
 import upags from "./upags.json";
@@ -547,6 +548,9 @@ export default function C6ProposalsPage() {
                             } : undefined}
                             onInvalid={type === "email" ? () => setEmailVisited(true) : undefined} />}
                         </label>
+                        {path.endsWith(".agency_number") && (
+                          <BankBranchHint bank={values[path.replace(/agency_number$/, "bank_code")] || ""} agency={storedValue} />
+                        )}
                         {suggestions.length > 0 && (
                           <div className="mt-2 flex flex-wrap gap-1.5" aria-label={`Valores recentes de ${label}`}>
                             {suggestions.map((item) => {
