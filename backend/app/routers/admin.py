@@ -21,6 +21,8 @@ from app.routers.deps import get_admin_user, get_current_user, get_manager_user
 from typing import List
 from pydantic import BaseModel
 from app.utils.config_helper import get_active_provider, set_active_provider
+from app.schemas.margin_projection import MarginProjectionConfig
+from app.services.consultas.margin_projection_config import get_projection_config, save_projection_config
 
 router = APIRouter()
 
@@ -654,3 +656,18 @@ async def save_cpf_config(
             detail=str(error),
         )
 
+@router.get("/margin-projection-2027", response_model=MarginProjectionConfig)
+async def get_margin_projection_2027(
+    db: AsyncSession = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    return await get_projection_config(db)
+
+
+@router.post("/margin-projection-2027", response_model=MarginProjectionConfig)
+async def save_margin_projection_2027(
+    payload: MarginProjectionConfig,
+    db: AsyncSession = Depends(get_db),
+    current_user=Depends(get_admin_user),
+):
+    return await save_projection_config(db, payload)
