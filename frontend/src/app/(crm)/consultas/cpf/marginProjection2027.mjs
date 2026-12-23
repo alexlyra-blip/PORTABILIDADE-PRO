@@ -5,13 +5,13 @@ const cents = (value) => {
 };
 const brl = (value) => value / 100;
 const limit = (salary, percent) => Math.floor(salary * percent / 10000);
+const normalized = (v) => String(v ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toUpperCase().trim();
+const isInactiveBenefit = (benefit) => /INATIV|CESSAD|EXCLUID|SUSPENS|CANCEL/.test(normalized(benefit?.beneficio?.situacao));
 const isLoanBlocked = (benefit) => {
   const info = benefit?.beneficio || {};
-  const normalized = (v) => String(v ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toUpperCase().trim();
   return info.bloqueado === true
     || normalized(info.bloqueio_emprestimo).includes("SIM")
-    || normalized(info.especie_consignavel) === "NAO"
-    || /INATIV|CESSAD|EXCLUID|SUSPENS|CANCEL/.test(normalized(info.situacao));
+    || normalized(info.especie_consignavel) === "NAO";
 };
 
 export function projectMargin2027(benefit, config, convenio) {
@@ -55,7 +55,7 @@ export function projectMargin2027(benefit, config, convenio) {
   const minimumContract = Math.max(100000, cents(m.valor_minimo_contrato_margem ?? client.valor_minimo_contrato_margem) || 0);
   let released = 0;
   let reason = "";
-  if (isLoanBlocked(benefit)) reason = "Benefício bloqueado ou não consignável";
+  if (isInactiveBenefit(benefit)) reason = "Benefício inativo";
   else if (free < 1500) reason = "Margem inferior a R$ 15,00";
   else if (!Number.isInteger(age) || age <= 0) reason = "Idade não informada";
   else if (age > 77) reason = "Idade fora da regra de margem livre";
@@ -63,7 +63,13 @@ export function projectMargin2027(benefit, config, convenio) {
   else {
     const estimate = Math.round(free / coefficient);
     if (estimate < minimumContract) reason = "Valor inferior ao mínimo de contratação";
-    else released = estimate;
+    else {
+      released = estimate;
+      // This is a financial projection, not a credit approval. Like the current
+      // summary, use the daily (or age-specific) coefficient even when the
+      // provider flags a restriction; keep the restriction visible as a warning.
+      if (isLoanBlocked(benefit)) reason = "Restrição informada pelo provedor; estimativa não garante contratação";
+    }
   }
 
   return {

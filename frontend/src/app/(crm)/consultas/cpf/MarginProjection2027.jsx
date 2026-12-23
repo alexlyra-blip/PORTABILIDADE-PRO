@@ -117,7 +117,7 @@ export default function MarginProjection2027({ projection }) {
         <Metric label="Margem livre atual" value={formatBRL(p.currentFree)} tone={p.currentFree < 0 ? "red" : "neutral"} />
         <Metric label="Margem de aumento" value={signed(p.loanIncrease)} tone={p.loanIncrease < 0 ? "red" : "green"} />
         <Metric label="Nova margem livre" value={formatBRL(p.free)} tone={p.free < 0 ? "red" : "featured"} highlight />
-        <Metric label="Valor liberado aprox." value={formatBRL(p.released)} detail={p.reason || (p.term > 0 ? "Prazo " + p.term + "x" : "Coeficiente atual do sistema")} tone="featured" highlight />
+        <Metric label="Valor liberado aprox." value={formatBRL(p.released)} detail={[p.reason, p.term > 0 ? "Prazo " + p.term + "x" : !p.reason ? "Coeficiente atual do sistema" : ""].filter(Boolean).join(" · ")} tone="featured" highlight />
       </div>
       <div className="grid sm:grid-cols-2 gap-3 mt-3">
         <Metric label={"Cartão consignado RMC " + percent(p.rmcPercent)} value={formatBRL(p.rmcLimit)} detail={"Aumento do limite: " + signed(p.rmcIncrease)} tone="blue" />

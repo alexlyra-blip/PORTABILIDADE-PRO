@@ -75,10 +75,30 @@ test("age and backend reduced term apply with existing coefficient", () => {
   assert.equal(project(benefit({}, { idade: 76 })).released, 0);
   assert.equal(project(benefit({}, { idade: 0 })).released, 0);
 });
-test("blocked, non-consignable and inactive benefits", () => {
-  for (const info of [{ bloqueado: true }, { especie_consignavel: "NÃO" }, { situacao: "CESSADO" }]) {
-    assert.equal(project(benefit({}, {}, info)).released, 0);
+test("blocked or non-consignable active benefits retain estimate and warning", () => {
+  for (const info of [{ bloqueado: true }, { bloqueio_emprestimo: "Sim" }, { especie_consignavel: "NÃO" }]) {
+    const p = project(benefit({}, {}, info));
+    assert.equal(p.released, 3479.89);
+    assert.match(p.reason, /Restrição informada/);
   }
+});
+test("inactive benefits still have no release estimate", () => {
+  for (const situacao of ["CESSADO", "INATIVO", "EXCLUÍDO", "SUSPENSO"]) {
+    assert.equal(project(benefit({}, {}, { situacao })).released, 0);
+  }
+});
+test("reported scenario: R$ 0.08 current margin + R$ 42.70 increase", () => {
+  const p = project(benefit({ margem_livre: 0.08, total_comprometido: 729.37, coeficiente_utilizado: 0.02254 }, {}, { bloqueado: true }));
+  assert.equal(p.free, 42.78);
+  assert.equal(p.released, 1897.96);
+  assert.match(p.reason, /Restrição informada/);
+});
+test("projected value follows the coefficient returned for the selected benefit", () => {
+  const first = project(benefit({ margem_livre: 0.08, coeficiente_utilizado: 0.02254 }));
+  const second = project(benefit({ margem_livre: 0.08, coeficiente_utilizado: 0.02300 }));
+  assert.equal(first.released, 1897.96);
+  assert.equal(second.released, 1860);
+  assert.equal(project(benefit({ margem_livre: -60 }, {}, { bloqueado: true })).released, 0);
 });
 test("missing coefficient or financial data are not fabricated", () => {
   assert.equal(project(benefit({ coeficiente_utilizado: 0 })).released, 0);
